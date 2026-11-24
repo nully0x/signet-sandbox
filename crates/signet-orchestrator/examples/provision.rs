@@ -1,3 +1,4 @@
+use signet_core::env::NodeBackend;
 use signet_orchestrator::{EnvComponents, EnvSecrets, Orchestrator};
 
 #[tokio::main]
@@ -23,7 +24,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     flags.push(arg);
                 }
             }
+            let node = if flags.iter().any(|f| f == "rbitcoin") {
+                NodeBackend::Rbitcoin
+            } else {
+                NodeBackend::Bitcoind
+            };
             let components = EnvComponents {
+                node,
                 indexer: flags.iter().any(|f| f == "indexer"),
                 faucet: flags.iter().any(|f| f == "faucet"),
                 explorer: flags.iter().any(|f| f == "explorer"),
@@ -76,7 +83,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("destroyed env-{env_id}");
         }
         "ready" => {
-            println!("core ready: {}", orchestrator.core_ready(&env_id).await?);
+            println!(
+                "core ready: {}",
+                orchestrator
+                    .core_ready(
+                        &env_id,
+                        NodeBackend::from_db(
+                            &std::env::var("SIGNET_NODE").unwrap_or_else(|_| "bitcoind".into())
+                        )
+                    )
+                    .await?
+            );
         }
         other => panic!("unknown action {other}"),
     }

@@ -1,11 +1,13 @@
 # Signet Sandbox
 
 Isolated Bitcoin signet environments, provisioned through a JSON-RPC API and
-the `signet` CLI. Every environment gets its own chain: bitcoind in signet
-mode, a custom BIP325 block signer driven by a per-environment key, and any
-of electrs, a mempool explorer, a faucet, and lightning nodes (LND today,
-more implementations planned), all in their own Kubernetes namespace. One
-call returns a connection bundle. Lightning nodes can be added while the
+the `signet` CLI. Every environment gets its own chain. Pick a node backend:
+Bitcoin Core in signet mode, with a custom BIP325 block signer driven by a
+per-environment key, mempool/electrs, a faucet, and optional lightning nodes
+(LND today, more implementations planned); or the rbitcoin node, which bundles
+Esplora and Electrum and is on-chain only. Either can serve the
+rbitcoin.space explorer, all in their own Kubernetes namespace. One call
+returns a connection bundle. Lightning nodes can be added while the
 environment runs, and a `ttl` deletes it when its time is up. An embedded
 dashboard shows every service. Self-hosted, MIT licensed.
 
@@ -73,9 +75,10 @@ enforces the `ttl`. Lightning instances can be added after create through
 
 ## Status
 
-Shipped: NIP-98 and token auth, per-environment provisioning, faucet, electrs,
+Shipped: NIP-98 and token auth, per-environment provisioning, a selectable
+node backend (Bitcoin Core or rbitcoin), mempool/electrs, the rbitcoin.space
 explorer (gateway subdomains on DNS hosts, per-env ports on IP/localhost
-hosts), LND instances with peering, adding lightning instances to a live
+hosts), faucet, LND instances with peering, adding lightning instances to a live
 environment (`environment.update`), TTL reaper, CLI, and the embedded dashboard.
 
 Not built yet: scenario controls (reorgs, stuck fees, RBF), TTL updates,

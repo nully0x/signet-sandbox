@@ -26,6 +26,7 @@ pub struct EnvironmentRow {
     pub status: String,
     pub block_policy: String,
     pub signet_challenge: String,
+    pub node_backend: String,
     pub component_explorer: bool,
     pub component_indexer: bool,
     pub component_faucet: bool,
@@ -55,6 +56,7 @@ pub struct NewEnvironment<'a> {
     pub npub_owner: &'a str,
     pub block_policy: &'a str,
     pub signet_challenge: &'a str,
+    pub node_backend: &'a str,
     pub component_explorer: bool,
     pub component_indexer: bool,
     pub component_faucet: bool,
@@ -74,11 +76,11 @@ pub async fn create_environment(
         r#"
         insert into environments (
             id, name, npub_owner, status, block_policy, signet_challenge,
-            component_explorer, component_indexer, component_faucet,
+            node_backend, component_explorer, component_indexer, component_faucet,
             rpc_endpoint, explorer_port, electrum_port, ttl_secs,
             expires_at, versions
         )
-        values ($1, $2, $3, 'provisioning', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        values ($1, $2, $3, 'provisioning', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         returning *
         "#,
     )
@@ -87,6 +89,7 @@ pub async fn create_environment(
     .bind(env.npub_owner)
     .bind(env.block_policy)
     .bind(env.signet_challenge)
+    .bind(env.node_backend)
     .bind(env.component_explorer)
     .bind(env.component_indexer)
     .bind(env.component_faucet)

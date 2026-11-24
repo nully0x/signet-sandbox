@@ -51,6 +51,11 @@ struct RunArgs {
 
     #[arg(long, env = "SIGNER_WALLET", default_value = "faucet")]
     wallet: String,
+
+    /// Skip the node wallet and pay the coinbase to a P2WPKH of the signer
+    /// key. rbitcoin has no wallet, so its backend uses this.
+    #[arg(long, env = "SIGNER_WALLETLESS", default_value_t = false)]
+    walletless: bool,
 }
 
 fn keygen() -> anyhow::Result<()> {
@@ -86,6 +91,13 @@ async fn ensure_wallet(client: &Client, wallet: &str) -> anyhow::Result<ScriptBu
     Ok(spk)
 }
 
+fn coinbase_from_key(key: &SecretKey) -> ScriptBuf {
+    let secp = Secp256k1::new();
+    let pk = bitcoin::PublicKey::new(key.public_key(&secp));
+    let wpkh = pk.wpubkey_hash().expect("signer key is compressed");
+    ScriptBuf::new_p2wpkh(&wpkh)
+}
+
 async fn mine_once(
     client: &Client,
     reward_spk: &bitcoin::Script,
@@ -116,7 +128,16 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         args.bitcoin_rpc_password,
     );
 
-    let mut reward_spk: Option<ScriptBuf> = None;
+    let mut reward_spk: Option<ScriptBuf> = if args.walletless {
+        let spk = coinbase_from_key(&key);
+        tracing::info!(
+            script = %spk.to_hex_string(),
+            "walletless coinbase reward script"
+        );
+        Some(spk)
+    } else {
+        None
+    };
     let mut interval = tokio::time::interval(Duration::from_secs(args.interval_secs));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 

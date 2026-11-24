@@ -5,7 +5,7 @@ use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use signet_core::{BlockPolicy, Components, CreateParams};
+use signet_core::{BlockPolicy, Components, CreateParams, NodeBackend};
 
 use crate::duration::parse_duration_secs;
 
@@ -15,6 +15,8 @@ use crate::duration::parse_duration_secs;
 #[serde(deny_unknown_fields)]
 pub struct SandboxConfig {
     pub name: Option<String>,
+    /// `bitcoind` (default) or `rbitcoin`.
+    pub node: Option<NodeBackend>,
     pub block_policy: Option<BlockPolicy>,
     pub components: Option<Components>,
     pub versions: Option<BTreeMap<String, String>>,
@@ -49,6 +51,7 @@ pub fn build_create_params(
     };
     Ok(CreateParams {
         name,
+        node: config.and_then(|c| c.node).unwrap_or_default(),
         block_policy: config.and_then(|c| c.block_policy),
         components: config
             .and_then(|c| c.components.clone())
@@ -73,7 +76,7 @@ mod tests {
                 "name": "acme-staging",
                 "block_policy": "interval_30s",
                 "components": { "explorer": true, "indexer": true, "faucet": true },
-                "versions": { "bitcoind": "29.4" },
+                "versions": { "bitcoind": "31.2" },
                 "ttl": "1h"
             }"#,
         );
@@ -81,7 +84,7 @@ mod tests {
         assert_eq!(params.name, "acme-staging");
         assert_eq!(params.block_policy, Some(BlockPolicy::Interval30s));
         assert!(params.components.explorer);
-        assert_eq!(params.versions.as_ref().unwrap()["bitcoind"], "29.4");
+        assert_eq!(params.versions.as_ref().unwrap()["bitcoind"], "31.2");
         assert_eq!(params.ttl_secs, Some(3600));
     }
 

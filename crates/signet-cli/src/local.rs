@@ -47,10 +47,17 @@ pub const IMAGES: &[(&str, &[&str])] = &[
     ("signet-api:latest", &[]),
     ("signet-signer:latest", &["signet-signer:dev"]),
     ("signet-faucet:latest", &["signet-faucet:dev"]),
-    ("electrs:latest", &["electrs:dev", "electrs:0.11.1"]),
-    ("bitcoin/bitcoin:29.4", &[]),
-    ("mempool/backend:v3.3.1", &[]),
-    ("mempool/frontend:v3.3.1", &[]),
+    // electrs is published upstream; rbitcoin-space is built locally (the
+    // patch) and retagged onto the ref the orchestrator resolves.
+    ("mempool/electrs:v3.3.0", &[]),
+    ("bitcoin/bitcoin:31.2", &[]),
+    (
+        "rbitcoin-space:dev",
+        &[
+            "rbitcoin-space:0.2.0",
+            "ghcr.io/nully0x/rbitcoin-space:0.2.0",
+        ],
+    ),
 ];
 
 fn full_image(registry: &str, name: &str) -> String {
@@ -995,11 +1002,16 @@ mod tests {
         for name in names {
             assert!(name.contains(':'), "{name} must pin a tag");
         }
-        // The env templates reference these exact tags.
-        for required in ["signet-signer:dev", "electrs:dev", "electrs:0.11.1"] {
+        for required in ["signet-signer:dev", "rbitcoin-space:0.2.0"] {
             assert!(
                 IMAGES.iter().any(|(_, retags)| retags.contains(&required)),
                 "{required} missing"
+            );
+        }
+        for source in ["mempool/electrs:v3.3.0", "rbitcoin-space:dev"] {
+            assert!(
+                IMAGES.iter().any(|(name, _)| *name == source),
+                "{source} missing"
             );
         }
     }
@@ -1015,12 +1027,12 @@ mod tests {
             "ghcr.io/nully0x/electrs:latest"
         );
         assert_eq!(
-            full_image("ghcr.io/nully0x", "bitcoin/bitcoin:29.4"),
-            "bitcoin/bitcoin:29.4"
+            full_image("ghcr.io/nully0x", "bitcoin/bitcoin:31.2"),
+            "bitcoin/bitcoin:31.2"
         );
         assert_eq!(
-            full_image("example.com/mine", "mempool/backend:v3.3.1"),
-            "mempool/backend:v3.3.1"
+            full_image("example.com/mine", "bitcoin/bitcoin:31.2"),
+            "bitcoin/bitcoin:31.2"
         );
     }
 

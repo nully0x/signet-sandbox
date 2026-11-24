@@ -159,10 +159,10 @@ mod tests {
     fn parses_the_catalog_shape() {
         let catalog = VersionCatalog::parse(
             r#"
-[bitcoind."29.4"]
+[bitcoind."31.2"]
 default = true
 
-[electrs."0.11.1"]
+[electrs."v3.3.0"]
 default = true
 
 [electrs."0.10.9"]
@@ -170,7 +170,7 @@ requires = { bitcoind = "< 29" }
 "#,
         )
         .unwrap();
-        assert_eq!(catalog.default_version("bitcoind"), Some("29.4"));
+        assert_eq!(catalog.default_version("bitcoind"), Some("31.2"));
         assert!(catalog.has("electrs", "0.10.9"));
         assert!(!catalog.has("electrs", "9.9"));
         assert_eq!(
@@ -232,7 +232,7 @@ requires = { bitcoind = "< 29" }
         catalog.validate_selection(&BTreeMap::new()).unwrap();
         catalog
             .validate_selection(&BTreeMap::from([
-                ("electrs".to_string(), "0.11.1".to_string()),
+                ("electrs".to_string(), "v3.3.0".to_string()),
                 ("lnd".to_string(), "v0.20.5-beta".to_string()),
             ]))
             .unwrap();

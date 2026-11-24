@@ -9,7 +9,7 @@ use kube::{Client, Error};
 use serde::Deserialize;
 use serde_json::json;
 use serde_yaml::Value;
-use signet_core::env::{LightningImplementation, LightningInstance};
+use signet_core::env::{LightningImplementation, LightningInstance, NodeBackend};
 use signet_core::versions::VersionCatalog;
 
 mod reaper;
@@ -30,6 +30,7 @@ const LND_GRPC_PORT: i32 = 10009;
 const CLN_REST_PORT: i32 = 7572;
 const LN_P2P_PORT: i32 = 9735;
 const ELECTRS_MANIFEST: &str = include_str!("../templates/electrs.yaml");
+const RBITCOIN_MANIFEST: &str = include_str!("../templates/rbitcoin.yaml");
 const EXPLORER_MANIFEST: &str = include_str!("../templates/explorer.yaml");
 const HTTPROUTE_MANIFEST: &str = include_str!("../templates/httproute.yaml");
 
@@ -73,6 +74,7 @@ const DEFAULT_SIGNER_IMAGE: &str = "signet-signer:dev";
 
 #[derive(Debug, Clone, Default)]
 pub struct EnvComponents {
+    pub node: NodeBackend,
     pub indexer: bool,
     pub faucet: bool,
     pub explorer: bool,
@@ -87,10 +89,11 @@ pub struct EnvComponents {
 /// on the platform registry.
 pub const VERSIONED_COMPONENTS: &[(&str, &str, &str)] = &[
     ("bitcoind", "bitcoin/bitcoin", "docker.io/"),
-    ("electrs", "electrs", "ghcr.io/nully0x/"),
+    ("rbitcoin", "rbitcoin", "ghcr.io/rbitcoin-org/"),
+    ("electrs", "mempool/electrs", "docker.io/"),
     ("lnd", "lightninglabs/lnd", "docker.io/"),
     ("cln", "elementsproject/lightningd", "docker.io/"),
-    ("explorer", "mempool/backend", "docker.io/"),
+    ("explorer", "rbitcoin-space", "ghcr.io/nully0x/"),
 ];
 
 pub struct ComponentSpec {
@@ -102,8 +105,7 @@ pub struct ComponentSpec {
     pub deps: &'static [&'static str],
     /// Accepts a user image tag in the `versions` map.
     pub versionable: bool,
-    /// (container name, repo) pairs a resolved tag applies to. Multi-container
-    /// pods pin all containers to the same tag (mempool backend + frontend).
+    /// Container names the resolved image is patched onto.
     pub containers: &'static [(&'static str, &'static str)],
     pub requested: fn(&EnvComponents) -> bool,
 }
@@ -119,8 +121,8 @@ pub const COMPONENTS: &[ComponentSpec] = &[
     ComponentSpec {
         key: "electrs",
         manifest: ELECTRS_MANIFEST,
-        repo: "electrs",
-        default_tag: "dev",
+        repo: "mempool/electrs",
+        default_tag: "v3.3.0",
         deps: &[],
         versionable: true,
         containers: &[("electrs", "electrs")],
@@ -139,19 +141,24 @@ pub const COMPONENTS: &[ComponentSpec] = &[
     ComponentSpec {
         key: "explorer",
         manifest: EXPLORER_MANIFEST,
-        repo: "mempool/backend",
-        default_tag: "v3.3.1",
+        repo: "rbitcoin-space",
+        default_tag: "0.2.0",
         deps: &["electrs"],
         versionable: true,
-        containers: &[
-            ("explorer", "mempool/backend"),
-            ("explorer-web", "mempool/frontend"),
-        ],
+        containers: &[("explorer", "rbitcoin-space")],
         requested: |c| c.explorer,
     },
 ];
 
 fn selected_specs(components: &EnvComponents) -> Vec<&'static ComponentSpec> {
+    // rbitcoin bundles Esplora and Electrum, so it needs no indexer; only
+    // the explorer is provisioned beside it.
+    if components.node == NodeBackend::Rbitcoin {
+        return COMPONENTS
+            .iter()
+            .filter(|s| s.key == "explorer" && (s.requested)(components))
+            .collect();
+    }
     let mut wanted: Vec<&'static str> = COMPONENTS
         .iter()
         .filter(|s| (s.requested)(components))
@@ -229,11 +236,6 @@ pub fn resolve_images(
         validate_tag(tag)?;
         images.insert(component.to_string(), format!("{registry}{repo}:{tag}"));
     }
-    // The explorer pod pins backend and frontend to the same tag.
-    if let Some(backend) = images.get("explorer").cloned() {
-        let frontend = backend.replacen("mempool/backend", "mempool/frontend", 1);
-        images.insert("explorer-web".to_string(), frontend);
-    }
     Ok(images)
 }
 
@@ -248,23 +250,18 @@ fn patch_images(
     }
 }
 
-/// Component-keyed resolved images → container-keyed patch set. Multi-
-/// container pods take the same tag on each container's own repo
-/// (mempool backend and frontend ship as a matched pair).
+/// Component-keyed resolved images → container-keyed patch set. A pod's
+/// container names are listed on its [`ComponentSpec`]; components without
+/// a spec (bitcoind, signer) use their key as the container name.
 fn container_images(images: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut patched = BTreeMap::new();
     for (key, image) in images {
         match COMPONENTS.iter().find(|s| s.key == key) {
             Some(spec) => {
-                // Multi-container pods share the tag; swap the repo in the
-                // resolved (registry-qualified) ref.
-                let first_repo = spec.containers[0].1;
-                for (container, repo) in spec.containers {
-                    let reference = image.replacen(first_repo, repo, 1);
-                    patched.insert(container.to_string(), reference);
+                for (container, _) in spec.containers {
+                    patched.insert(container.to_string(), image.clone());
                 }
             }
-            // bitcoind, signer: the container name equals the key.
             None => {
                 patched.insert(key.clone(), image.clone());
             }
@@ -275,6 +272,51 @@ fn container_images(images: &BTreeMap<String, String>) -> BTreeMap<String, Strin
 
 pub fn namespace_for(env_id: &str) -> String {
     format!("env-{env_id}")
+}
+
+/// The explorer manifest with the node-specific Esplora and Electrum
+/// targets: rbitcoin serves both itself, Bitcoin Core reads mempool/electrs.
+fn explorer_manifest(node: NodeBackend) -> String {
+    let (rpc_host, esplora, electrum) = match node {
+        NodeBackend::Bitcoind => ("bitcoind", "http://electrs:3000", "electrs:60401"),
+        NodeBackend::Rbitcoin => ("rbitcoin", "http://rbitcoin:3000", "rbitcoin:60401"),
+    };
+    EXPLORER_MANIFEST
+        .replace("EXPLORER_RPC_HOST", rpc_host)
+        .replace("EXPLORER_ESPLORA_URL", esplora)
+        .replace("EXPLORER_ELECTRUM_ADDR", electrum)
+}
+
+/// The explorer image for the chosen backend. rbitcoin's own Esplora sends
+/// the chain-tip headers, so the released upstream image works there; the
+/// Bitcoin Core path reads mempool/electrs and needs the patched platform
+/// image built from `deploy/docker/Dockerfile.rbitcoin-space`.
+fn explorer_images(
+    node: NodeBackend,
+    images: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut images = images.clone();
+    if node == NodeBackend::Rbitcoin
+        && let Some(image) = images.get("explorer").cloned()
+    {
+        images.insert(
+            "explorer".to_string(),
+            image.replacen("ghcr.io/nully0x/", "ghcr.io/smolcars/", 1),
+        );
+    }
+    images
+}
+
+/// The block signer targets the chosen node. rbitcoin has no wallet, so the
+/// signer pays the coinbase to a P2WPKH of its own key (`SIGNER_WALLETLESS`).
+fn signer_manifest(node: NodeBackend) -> String {
+    let (host, walletless) = match node {
+        NodeBackend::Bitcoind => ("bitcoind", "false"),
+        NodeBackend::Rbitcoin => ("rbitcoin", "true"),
+    };
+    SIGNER_MANIFEST
+        .replace("SIGNER_RPC_HOST", host)
+        .replace("SIGNER_WALLETLESS_VALUE", walletless)
 }
 
 /// The instance runs as a StatefulSet, so its pod name is stable. All
@@ -754,16 +796,27 @@ impl Orchestrator {
             .create(&PostParams::default(), &secret)
             .await?;
 
-        self.apply_manifest(&ns, BITCOIND_MANIFEST, params.images)
-            .await?;
-        self.apply_manifest(&ns, SIGNER_MANIFEST, params.images)
+        let images = explorer_images(params.components.node, params.images);
+        match params.components.node {
+            NodeBackend::Bitcoind => {
+                self.apply_manifest(&ns, BITCOIND_MANIFEST, &images).await?;
+            }
+            NodeBackend::Rbitcoin => {
+                self.apply_manifest(&ns, RBITCOIN_MANIFEST, &images).await?;
+            }
+        }
+        self.apply_manifest(&ns, &signer_manifest(params.components.node), &images)
             .await?;
         for spec in selected_specs(&params.components) {
-            self.apply_manifest(&ns, spec.manifest, params.images)
-                .await?;
+            let manifest = if spec.key == "explorer" {
+                explorer_manifest(params.components.node)
+            } else {
+                spec.manifest.to_string()
+            };
+            self.apply_manifest(&ns, &manifest, &images).await?;
         }
         for (instance, rest_port) in params.lightning {
-            self.apply_lightning(&ns, instance, params.images, *rest_port)
+            self.apply_lightning(&ns, instance, &images, *rest_port)
                 .await?;
         }
         // lnd self-bootstraps: with --noseedbackup it creates and
@@ -778,7 +831,11 @@ impl Orchestrator {
             }
         }
         if let Some(port) = params.electrum_port {
-            self.apply_electrs_lb(&ns, port).await?;
+            let app = match params.components.node {
+                NodeBackend::Bitcoind => "electrs",
+                NodeBackend::Rbitcoin => "rbitcoin",
+            };
+            self.apply_electrum_lb(&ns, app, port).await?;
         }
         if !self.explorer_ports && (params.components.explorer || params.electrum_port.is_some()) {
             self.ensure_route_grant(&ns).await?;
@@ -1359,8 +1416,14 @@ impl Orchestrator {
 
     // Electrum exposure for one env: a LoadBalancer Service whose port equals
     // the env's allocated electrum port (klipper binds it on the node; the
-    // local k3d cluster publishes the same host ports).
-    async fn apply_electrs_lb(&self, ns: &str, port: u16) -> Result<(), OrchestrateError> {
+    // local k3d cluster publishes the same host ports). The selector names
+    // the node's Electrum provider: electrs, or rbitcoin's built-in one.
+    async fn apply_electrum_lb(
+        &self,
+        ns: &str,
+        app: &str,
+        port: u16,
+    ) -> Result<(), OrchestrateError> {
         let svc = Service {
             metadata: ObjectMeta {
                 name: Some("electrs-lb".to_string()),
@@ -1369,7 +1432,7 @@ impl Orchestrator {
             },
             spec: Some(k8s_openapi::api::core::v1::ServiceSpec {
                 type_: Some("LoadBalancer".to_string()),
-                selector: Some(BTreeMap::from([("app".to_string(), "electrs".to_string())])),
+                selector: Some(BTreeMap::from([("app".to_string(), app.to_string())])),
                 ports: Some(vec![k8s_openapi::api::core::v1::ServicePort {
                     port: port as i32,
                     target_port: Some(
@@ -1437,10 +1500,18 @@ impl Orchestrator {
         Ok(())
     }
 
-    pub async fn core_ready(&self, env_id: &str) -> Result<bool, OrchestrateError> {
+    pub async fn core_ready(
+        &self,
+        env_id: &str,
+        node: NodeBackend,
+    ) -> Result<bool, OrchestrateError> {
         let ns = namespace_for(env_id);
+        let name = match node {
+            NodeBackend::Bitcoind => "bitcoind",
+            NodeBackend::Rbitcoin => "rbitcoin",
+        };
         let sts: Option<StatefulSet> = Api::<StatefulSet>::namespaced(self.client.clone(), &ns)
-            .get("bitcoind")
+            .get(name)
             .await
             .ok();
         Ok(sts
@@ -1697,9 +1768,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn signer_targets_follow_the_node_backend() {
+        for (node, host, walletless) in [
+            (NodeBackend::Bitcoind, "http://bitcoind:38332", "false"),
+            (NodeBackend::Rbitcoin, "http://rbitcoin:38332", "true"),
+        ] {
+            let docs = Orchestrator::parse_docs(&signer_manifest(node)).unwrap();
+            let deployment: Deployment = serde_yaml::from_value(docs[0].clone()).unwrap();
+            let pod = deployment.spec.unwrap().template.spec.unwrap();
+            let env = pod.containers[0].env.as_ref().unwrap();
+            for (name, value) in [("BITCOIN_RPC_URL", host), ("SIGNER_WALLETLESS", walletless)] {
+                assert!(
+                    env.iter()
+                        .any(|e| e.name == name && e.value.as_deref() == Some(value)),
+                    "{name} for {node:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rbitcoin_backend_provisions_only_the_explorer() {
+        let components = EnvComponents {
+            node: NodeBackend::Rbitcoin,
+            indexer: true,
+            faucet: true,
+            explorer: true,
+            lightning: Vec::new(),
+        };
+        let keys: Vec<_> = selected_specs(&components).iter().map(|s| s.key).collect();
+        assert_eq!(keys, vec!["explorer"]);
+    }
+
+    #[test]
+    fn explorer_targets_follow_the_node_backend() {
+        for (node, rpc_host, esplora, electrum) in [
+            (
+                NodeBackend::Bitcoind,
+                "bitcoind",
+                "http://electrs:3000",
+                "electrs:60401",
+            ),
+            (
+                NodeBackend::Rbitcoin,
+                "rbitcoin",
+                "http://rbitcoin:3000",
+                "rbitcoin:60401",
+            ),
+        ] {
+            let docs = Orchestrator::parse_docs(&explorer_manifest(node)).unwrap();
+            let deployment: Deployment = serde_yaml::from_value(docs[0].clone()).unwrap();
+            let pod = deployment.spec.unwrap().template.spec.unwrap();
+            let env = pod.containers[0].env.as_ref().unwrap();
+            for (name, value) in [
+                ("SIGNET_RPC_HOST", rpc_host),
+                ("SIGNET_ESPLORA_URL", esplora),
+                ("SIGNET_ELECTRUM_ADDR", electrum),
+            ] {
+                assert!(
+                    env.iter()
+                        .any(|e| e.name == name && e.value.as_deref() == Some(value)),
+                    "{name} for {node:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn manifests_parse_into_known_kinds() {
         for manifest in [
             BITCOIND_MANIFEST,
+            RBITCOIN_MANIFEST,
             SIGNER_MANIFEST,
             FAUCET_MANIFEST,
             ELECTRS_MANIFEST,
@@ -1789,11 +1928,12 @@ mod tests {
     fn resolve_images_defaults_without_request() {
         let images = resolve_images(&catalog(), &None).unwrap();
         for (key, image) in [
-            ("bitcoind", "docker.io/bitcoin/bitcoin:29.4"),
+            ("bitcoind", "docker.io/bitcoin/bitcoin:31.2"),
+            ("rbitcoin", "ghcr.io/rbitcoin-org/rbitcoin:0.9.2"),
             ("signer", "signet-signer:dev"),
             ("faucet", "signet-faucet:dev"),
-            ("electrs", "ghcr.io/nully0x/electrs:0.11.1"),
-            ("explorer", "docker.io/mempool/backend:v3.3.1"),
+            ("electrs", "docker.io/mempool/electrs:v3.3.0"),
+            ("explorer", "ghcr.io/nully0x/rbitcoin-space:0.2.0"),
             ("lnd", "docker.io/lightninglabs/lnd:v0.21.4-beta"),
         ] {
             assert_eq!(images.get(key).unwrap(), image, "{key}");
@@ -1825,20 +1965,21 @@ mod tests {
 
     #[test]
     fn explorer_deployment_wires_bitcoind_and_electrs() {
-        let docs = Orchestrator::parse_docs(EXPLORER_MANIFEST).unwrap();
+        let docs = Orchestrator::parse_docs(&explorer_manifest(NodeBackend::Bitcoind)).unwrap();
         let deployment: Deployment = serde_yaml::from_value(docs[0].clone()).unwrap();
         let pod = deployment.spec.unwrap().template.spec.unwrap();
+        assert_eq!(pod.containers.len(), 1);
         let container = &pod.containers[0];
         assert_eq!(container.name, "explorer");
         let env = container.env.as_ref().unwrap();
         for (name, value) in [
-            ("MEMPOOL_NETWORK", "signet"),
-            ("MEMPOOL_BACKEND", "electrum"),
-            ("CORE_RPC_HOST", "bitcoind"),
-            ("ELECTRUM_HOST", "electrs"),
-            ("ELECTRUM_PORT", "60401"),
-            ("DATABASE_ENABLED", "false"),
-            ("STATISTICS_ENABLED", "false"),
+            ("LISTEN_ADDR", "0.0.0.0:8080"),
+            ("DATA_DIR", "/data"),
+            ("SIGNET_RPC_HOST", "bitcoind"),
+            ("SIGNET_RPC_PORT", "38332"),
+            ("SIGNET_ESPLORA_URL", "http://electrs:3000"),
+            ("SIGNET_ELECTRUM_ADDR", "electrs:60401"),
+            ("SIGNET_MEMPOOL_ENABLED", "true"),
         ] {
             assert!(
                 env.iter()
@@ -1847,8 +1988,8 @@ mod tests {
             );
         }
         for (name, key) in [
-            ("CORE_RPC_USERNAME", "BITCOIN_RPC_USER"),
-            ("CORE_RPC_PASSWORD", "BITCOIN_RPC_PASSWORD"),
+            ("SIGNET_RPC_USER", "BITCOIN_RPC_USER"),
+            ("SIGNET_RPC_PASSWORD", "BITCOIN_RPC_PASSWORD"),
         ] {
             let secret_ref = env
                 .iter()
@@ -1859,14 +2000,6 @@ mod tests {
             assert_eq!(secret_ref.name, SECRET_NAME);
             assert_eq!(secret_ref.key, key);
         }
-        let web = &pod.containers[1];
-        assert_eq!(web.name, "explorer-web");
-        let web_env = web.env.as_ref().unwrap();
-        assert!(
-            web_env.iter().any(|e| e.name == "BACKEND_MAINNET_HTTP_HOST"
-                && e.value.as_deref() == Some("localhost"))
-        );
-
         let probe = container
             .readiness_probe
             .as_ref()
@@ -1874,9 +2007,19 @@ mod tests {
             .http_get
             .as_ref()
             .unwrap();
+        assert_eq!(probe.path.as_deref(), Some("/healthz"));
         assert_eq!(
             probe.port,
-            k8s_openapi::apimachinery::pkg::util::intstr::IntOrString::String("api".into())
+            k8s_openapi::apimachinery::pkg::util::intstr::IntOrString::String("http".into())
+        );
+        assert!(
+            container
+                .volume_mounts
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|m| m.mount_path == "/data"),
+            "DATA_DIR must be a mounted volume"
         );
     }
 
@@ -1887,24 +2030,17 @@ mod tests {
         let pod = sts.spec.unwrap().template.spec.unwrap();
         let container = &pod.containers[0];
         assert_eq!(container.name, "electrs");
-        let env = container.env.as_ref().unwrap();
-        for name in [
-            "ELECTRS_NETWORK",
-            "ELECTRS_DB_DIR",
-            "ELECTRS_DAEMON_RPC_ADDR",
-            "ELECTRS_ELECTRUM_RPC_ADDR",
-            "ELECTRS_MAGIC",
+        let args = container.command.as_ref().unwrap();
+        for arg in [
+            "--network=signet",
+            "--jsonrpc-import",
+            "--daemon-rpc-addr=bitcoind:38332",
+            "--daemon-dir=/etc/electrs",
+            "--electrum-rpc-addr=0.0.0.0:60401",
+            "--http-addr=0.0.0.0:3000",
         ] {
-            assert!(env.iter().any(|e| e.name == name), "missing env var {name}");
+            assert!(args.iter().any(|a| a == arg), "missing arg {arg}");
         }
-        let magic = env
-            .iter()
-            .find(|e| e.name == "ELECTRS_MAGIC")
-            .and_then(|e| e.value_from.as_ref())
-            .and_then(|v| v.secret_key_ref.as_ref())
-            .unwrap();
-        assert_eq!(magic.name, SECRET_NAME);
-        assert_eq!(magic.key, "SIGNET_MAGIC");
         let cookie_volume = pod
             .volumes
             .as_ref()
@@ -1925,12 +2061,26 @@ mod tests {
             .find(|m| m.name == cookie_volume.name)
             .expect("cookie volume is mounted");
         assert_eq!(mount.mount_path, "/etc/electrs");
-        let args = container.command.as_ref().unwrap();
-        assert!(
-            args.iter()
-                .any(|a| a.contains("--cookie-file=/etc/electrs/cookie")),
-            "electrs must authenticate with the platform cookie file"
-        );
+        let item = cookie_volume
+            .secret
+            .as_ref()
+            .unwrap()
+            .items
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|i| i.key == "BITCOIN_RPC_COOKIE")
+            .unwrap();
+        assert_eq!(item.path, "signet/.cookie");
+        let ports: Vec<_> = container
+            .ports
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|p| (p.name.as_deref(), p.container_port))
+            .collect();
+        assert!(ports.contains(&(Some("electrum"), 60401)));
+        assert!(ports.contains(&(Some("http"), 3000)));
     }
 
     #[test]
@@ -1964,26 +2114,22 @@ mod tests {
     }
 
     #[test]
-    fn explorer_version_pins_backend_and_frontend_together() {
+    fn explorer_version_pins_its_image() {
         let images = resolve_images(
             &catalog(),
             &Some(BTreeMap::from([(
                 "explorer".to_string(),
-                "v3.3.1".to_string(),
+                "0.2.0".to_string(),
             )])),
         )
         .unwrap();
         let patch = container_images(&images);
         assert_eq!(
             patch.get("explorer").unwrap(),
-            "docker.io/mempool/backend:v3.3.1"
-        );
-        assert_eq!(
-            patch.get("explorer-web").unwrap(),
-            "docker.io/mempool/frontend:v3.3.1"
+            "ghcr.io/nully0x/rbitcoin-space:0.2.0"
         );
 
-        let docs = Orchestrator::parse_docs(EXPLORER_MANIFEST).unwrap();
+        let docs = Orchestrator::parse_docs(&explorer_manifest(NodeBackend::Bitcoind)).unwrap();
         let mut deployment: Deployment = serde_yaml::from_value(docs[0].clone()).unwrap();
         let pod = deployment
             .spec
@@ -1994,13 +2140,30 @@ mod tests {
             .as_mut()
             .unwrap();
         patch_images(&mut pod.containers, &patch);
-        for (name, image) in [
-            ("explorer", "docker.io/mempool/backend:v3.3.1"),
-            ("explorer-web", "docker.io/mempool/frontend:v3.3.1"),
-        ] {
-            let container = pod.containers.iter().find(|c| c.name == name).unwrap();
-            assert_eq!(container.image.as_deref(), Some(image));
-        }
+        let container = pod
+            .containers
+            .iter()
+            .find(|c| c.name == "explorer")
+            .unwrap();
+        assert_eq!(
+            container.image.as_deref(),
+            Some("ghcr.io/nully0x/rbitcoin-space:0.2.0")
+        );
+    }
+
+    #[test]
+    fn rbitcoin_uses_the_upstream_explorer_image() {
+        let images = resolve_images(&catalog(), &None).unwrap();
+        let patched = explorer_images(NodeBackend::Bitcoind, &images);
+        assert_eq!(
+            patched.get("explorer").unwrap(),
+            "ghcr.io/nully0x/rbitcoin-space:0.2.0"
+        );
+        let upstream = explorer_images(NodeBackend::Rbitcoin, &images);
+        assert_eq!(
+            upstream.get("explorer").unwrap(),
+            "ghcr.io/smolcars/rbitcoin-space:0.2.0"
+        );
     }
 
     #[test]
@@ -2013,27 +2176,27 @@ mod tests {
             &catalog(),
             &Some(BTreeMap::from([(
                 "electrs".to_string(),
-                "0.10.9".to_string(),
+                "v3.3.0".to_string(),
             )])),
         )
         .unwrap();
         patch_images(&mut containers, &images);
         assert_eq!(
             containers[0].image.as_deref(),
-            Some("ghcr.io/nully0x/electrs:0.10.9")
+            Some("docker.io/mempool/electrs:v3.3.0")
         );
     }
 
     #[test]
     fn resolve_images_versions_lnd_and_explorer_tags() {
         let tags = Some(BTreeMap::from([
-            ("explorer".to_string(), "v3.3.1".to_string()),
+            ("explorer".to_string(), "0.2.0".to_string()),
             ("lnd".to_string(), "v0.20.5-beta".to_string()),
         ]));
         let images = resolve_images(&catalog(), &tags).unwrap();
         assert_eq!(
             images.get("explorer").unwrap(),
-            "docker.io/mempool/backend:v3.3.1"
+            "ghcr.io/nully0x/rbitcoin-space:0.2.0"
         );
         assert_eq!(
             images.get("lnd").unwrap(),

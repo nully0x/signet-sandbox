@@ -40,20 +40,18 @@ follow it with `just dev-reset` — the old compose volumes no longer match.
 ```bash
 just cluster-up                     # k3d cluster + Envoy Gateway stack
 just db-up                          # postgres for the API
-just images-import signet-signer:dev electrs:dev   # ship images into the cluster
+just images-import signet-signer:dev rbitcoin-space:dev   # ship locally built images
 just dev-api                        # API, talking to k3d
 ```
 
-Build a custom electrs version (default is v0.11.1):
+`electrs` is the upstream `mempool/electrs:v3.3.0` image; the cluster pulls
+it. The explorer is the patched rbitcoin.space image, built from the pinned
+release plus `deploy/docker/patches/`:
 
 ```bash
-# pre-0.11 tags must compile their vendored rocksdb (trixie's librocksdb 9.x
-# headers do not match the old electrs-rocksdb fork)
-docker build -f deploy/docker/Dockerfile.electrs \
-    --build-arg ELECTRS_VERSION=v0.10.9 \
-    --build-arg SYSTEM_ROCKSDB=0 \
-    -t electrs:0.10.9 .
-just images-import electrs:0.10.9
+docker build -f deploy/docker/Dockerfile.rbitcoin-space \
+    -t ghcr.io/nully0x/rbitcoin-space:0.2.0 .
+just images-import ghcr.io/nully0x/rbitcoin-space:0.2.0
 ```
 
 ### Dashboard loop

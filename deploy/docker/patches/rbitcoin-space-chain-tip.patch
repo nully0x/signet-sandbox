@@ -1,0 +1,24 @@
+diff --git a/crates/engine/src/mempool/tracker.rs b/crates/engine/src/mempool/tracker.rs
+index 2c7cc72..356e033 100644
+--- a/crates/engine/src/mempool/tracker.rs
++++ b/crates/engine/src/mempool/tracker.rs
+@@ -115,9 +115,16 @@ impl Source for NodeSource {
+ 
+     async fn tip(&self) -> Result<ChainTip, SourceError> {
+         let s = self.esplora.tip_hash().await.map_err(esplora_err)?;
+-        s.tip
+-            .filter(|t| t.hash == s.value)
+-            .ok_or_else(|| SourceError::Failed("tip answer without a matching stamp".into()))
++        if let Some(tip) = s.tip.filter(|t| t.hash == s.value) {
++            return Ok(tip);
++        }
++        // rbitcoin stamps every Esplora answer with X-Bitcoin-Chain-Tip. A
++        // standard Esplora does not, so read the height beside the hash.
++        let height = self.esplora.tip_height().await.map_err(esplora_err)?.value;
++        Ok(ChainTip {
++            hash: s.value,
++            height,
++        })
+     }
+ 
+     async fn block(&self, hash: BlockHash) -> Result<bitcoin::Block, SourceError> {

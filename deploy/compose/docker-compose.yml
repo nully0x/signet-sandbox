@@ -1,6 +1,6 @@
 services:
   # bitcoind:
-  #   image: bitcoin/bitcoin:29.4
+  #   image: bitcoin/bitcoin:31.2
   #   volumes:
   #     - bitcoind-data:/home/bitcoin/.bitcoin
   #     - ./bitcoin.conf:/home/bitcoin/.bitcoin/bitcoin.conf

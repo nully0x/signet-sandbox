@@ -1,0 +1,56 @@
+# syntax=docker/dockerfile:1
+# rbitcoin.space built from its pinned release, with the signet-sandbox patch
+# that lets its mempool tracker read the chain tip from a standard Esplora
+# (mempool/electrs) that does not send rbitcoin's X-Bitcoin-Chain-Tip headers.
+# The upstream Dockerfile is the shape; the clone + patch is the difference.
+
+ARG RBITCOIN_SPACE_VERSION=v0.2.0
+
+# Pinned like the upstream image; see smolcars/rbitcoin-space v0.2.0.
+ARG RUST_IMAGE=docker.io/library/rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7
+ARG BUN_IMAGE=docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot@sha256:cc66d222f0a7ec996b78a99fe76a969bc80b539a5016ad866c14d1949bc6d0ab
+
+FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS web
+ARG RBITCOIN_SPACE_VERSION
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN git clone --depth 1 --branch ${RBITCOIN_SPACE_VERSION} \
+    https://github.com/smolcars/rbitcoin-space .
+WORKDIR /src/web
+RUN bun install --frozen-lockfile
+RUN bun run build
+
+FROM ${RUST_IMAGE} AS server
+ARG TARGETPLATFORM
+ARG RBITCOIN_SPACE_VERSION
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN git clone --depth 1 --branch ${RBITCOIN_SPACE_VERSION} \
+    https://github.com/smolcars/rbitcoin-space .
+# The image already pins 1.99.1; the toolchain file would make rustup fetch
+# rustfmt and clippy, which a release build does not need.
+RUN rm -f rust-toolchain.toml
+COPY deploy/docker/patches/rbitcoin-space-chain-tip.patch /tmp/patch
+RUN git apply /tmp/patch
+RUN --mount=type=cache,id=rbitcoin-space-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=rbitcoin-space-target-$TARGETPLATFORM,target=/src/target \
+    cargo build --release --locked -p rbitcoin-space \
+    && cp target/release/rbitcoin-space /rbitcoin-space \
+    && mkdir /data
+
+FROM ${RUNTIME_IMAGE}
+COPY --from=server /rbitcoin-space /usr/local/bin/rbitcoin-space
+COPY --from=web /src/web/dist /srv/web
+COPY --from=server --chown=65532:65532 /data /data
+ENV LISTEN_ADDR=0.0.0.0:8080 \
+    WEB_DIR=/srv/web
+EXPOSE 8080
+USER 65532:65532
+HEALTHCHECK --interval=30s --timeout=6s --start-period=10s --start-interval=1s \
+    CMD ["/usr/local/bin/rbitcoin-space", "healthcheck"]
+ENTRYPOINT ["/usr/local/bin/rbitcoin-space"]
