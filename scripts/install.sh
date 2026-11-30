@@ -14,6 +14,8 @@ set -eu
 
 REPO="nully0x/signet-sandbox"
 API="https://api.github.com/repos/$REPO"
+# Release assets download from github.com, not the API host.
+DOWNLOAD="https://github.com/$REPO"
 BIN_DIR="${SIGNET_INSTALL_DIR:-$HOME/.local/bin}"
 
 say() { printf '%s\n' "$*"; }
@@ -80,9 +82,9 @@ install_binary() {
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT INT TERM
     say "downloading $asset"
-    fetch "$API/releases/download/$tag/$asset" "$work/$asset" \
+    fetch "$DOWNLOAD/releases/download/$tag/$asset" "$work/$asset" \
         || die "download failed — is $tag published for $triple?"
-    fetch "$API/releases/download/$tag/$asset.sha256" "$work/check.sha256" \
+    fetch "$DOWNLOAD/releases/download/$tag/$asset.sha256" "$work/check.sha256" \
         || die "checksum file not found: $asset.sha256"
     want=$(cut -d' ' -f1 "$work/check.sha256" | tr -d ' \t')
     got=$(sha_of "$work/$asset")
