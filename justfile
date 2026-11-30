@@ -158,7 +158,7 @@ ui-build:
 # run the API natively (reads .env); 8081 belongs to the in-cluster api
 # of a bootstrapped local-mode cluster, so native dev binds 8090
 dev-api:
-    cargo run -p signet-api -- --listen 0.0.0.0:8090
+    SIGNET_IMAGE_FLAVOR=dev cargo run -p signet-api -- --listen 0.0.0.0:8090
 
 # bitcoind + postgres via docker compose (reads .env); waits for healthchecks
 dev-up:

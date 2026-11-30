@@ -68,6 +68,14 @@ struct Args {
         help = "NIP-98 acceptance window in seconds; 0 disables expiry (dev only)"
     )]
     nip98_max_age_secs: u64,
+
+    #[arg(
+        long,
+        env = "SIGNET_IMAGE_FLAVOR",
+        default_value = "release",
+        help = "Image flavor: `release` (catalog tags) or `dev` (local :dev builds)"
+    )]
+    image_flavor: String,
 }
 
 #[tokio::main]
@@ -183,6 +191,10 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let catalog = signet_core::versions::VersionCatalog::embedded();
+    let image_flavor = match args.image_flavor.as_str() {
+        "dev" => signet_orchestrator::ImageFlavor::Dev,
+        _ => signet_orchestrator::ImageFlavor::Release,
+    };
     let app = rpc::router(
         pool,
         orchestrator,
@@ -193,6 +205,7 @@ async fn main() -> anyhow::Result<()> {
         } else {
             Some(Duration::from_secs(args.nip98_max_age_secs))
         },
+        image_flavor,
     );
 
     let listener = tokio::net::TcpListener::bind(args.listen).await?;

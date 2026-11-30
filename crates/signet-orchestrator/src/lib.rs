@@ -205,6 +205,15 @@ pub enum VersionError {
     Incompatible(String),
 }
 
+/// Whether resolved images are versioned releases or local `:dev` builds.
+/// Local builds carry `:dev`; CI publishes the catalog's versioned tags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImageFlavor {
+    #[default]
+    Release,
+    Dev,
+}
+
 /// Resolve the final image map for an environment: platform components
 /// keep their local dev tags; versionable components resolve to
 /// registry-qualified refs — the user's pin, or the catalog default.
@@ -213,6 +222,7 @@ pub enum VersionError {
 pub fn resolve_images(
     catalog: &VersionCatalog,
     tags: &Option<BTreeMap<String, String>>,
+    flavor: ImageFlavor,
 ) -> Result<BTreeMap<String, String>, VersionError> {
     if let Some(tags) = tags {
         for tag in tags.values() {
@@ -234,7 +244,14 @@ pub fn resolve_images(
             .or_else(|| catalog.default_version(component))
             .ok_or_else(|| VersionError::UnknownComponent(component.to_string()))?;
         validate_tag(tag)?;
-        images.insert(component.to_string(), format!("{registry}{repo}:{tag}"));
+        // The explorer is the one platform-owned versioned image: local
+        // builds use `:dev`, releases use the catalog tag.
+        let image = if flavor == ImageFlavor::Dev && *component == "explorer" {
+            format!("{repo}:dev")
+        } else {
+            format!("{registry}{repo}:{tag}")
+        };
+        images.insert(component.to_string(), image);
     }
     Ok(images)
 }
@@ -1926,7 +1943,7 @@ mod tests {
 
     #[test]
     fn resolve_images_defaults_without_request() {
-        let images = resolve_images(&catalog(), &None).unwrap();
+        let images = resolve_images(&catalog(), &None, ImageFlavor::Release).unwrap();
         for (key, image) in [
             ("bitcoind", "docker.io/bitcoin/bitcoin:31.2"),
             ("rbitcoin", "ghcr.io/rbitcoin-org/rbitcoin:0.9.2"),
@@ -1938,6 +1955,16 @@ mod tests {
         ] {
             assert_eq!(images.get(key).unwrap(), image, "{key}");
         }
+    }
+
+    #[test]
+    fn dev_flavor_uses_local_explorer_tag() {
+        let images = resolve_images(&catalog(), &None, ImageFlavor::Dev).unwrap();
+        assert_eq!(images.get("explorer").unwrap(), "rbitcoin-space:dev");
+        assert_eq!(
+            images.get("electrs").unwrap(),
+            "docker.io/mempool/electrs:v3.3.0"
+        );
     }
 
     #[test]
@@ -2121,6 +2148,7 @@ mod tests {
                 "explorer".to_string(),
                 "0.2.0".to_string(),
             )])),
+            ImageFlavor::Release,
         )
         .unwrap();
         let patch = container_images(&images);
@@ -2153,7 +2181,7 @@ mod tests {
 
     #[test]
     fn rbitcoin_uses_the_upstream_explorer_image() {
-        let images = resolve_images(&catalog(), &None).unwrap();
+        let images = resolve_images(&catalog(), &None, ImageFlavor::Release).unwrap();
         let patched = explorer_images(NodeBackend::Bitcoind, &images);
         assert_eq!(
             patched.get("explorer").unwrap(),
@@ -2178,6 +2206,7 @@ mod tests {
                 "electrs".to_string(),
                 "v3.3.0".to_string(),
             )])),
+            ImageFlavor::Release,
         )
         .unwrap();
         patch_images(&mut containers, &images);
@@ -2193,7 +2222,7 @@ mod tests {
             ("explorer".to_string(), "0.2.0".to_string()),
             ("lnd".to_string(), "v0.20.5-beta".to_string()),
         ]));
-        let images = resolve_images(&catalog(), &tags).unwrap();
+        let images = resolve_images(&catalog(), &tags, ImageFlavor::Release).unwrap();
         assert_eq!(
             images.get("explorer").unwrap(),
             "ghcr.io/nully0x/rbitcoin-space:0.2.0"
@@ -2207,7 +2236,7 @@ mod tests {
 
     #[test]
     fn resolve_images_defaults_cln_to_the_upstream_image() {
-        let images = resolve_images(&catalog(), &None).unwrap();
+        let images = resolve_images(&catalog(), &None, ImageFlavor::Release).unwrap();
         assert_eq!(
             images.get("cln").unwrap(),
             "docker.io/elementsproject/lightningd:v26.06.10"
@@ -2220,7 +2249,7 @@ mod tests {
             let tags = Some(BTreeMap::from([(component.to_string(), "1.0".to_string())]));
             assert!(
                 matches!(
-                    resolve_images(&catalog(), &tags),
+                    resolve_images(&catalog(), &tags, ImageFlavor::Release),
                     Err(VersionError::Incompatible(_))
                 ),
                 "{component}"
@@ -2234,7 +2263,7 @@ mod tests {
             "bitcoind".to_string(),
             "28.1".to_string(),
         )]));
-        let err = resolve_images(&catalog(), &tags).unwrap_err();
+        let err = resolve_images(&catalog(), &tags, ImageFlavor::Release).unwrap_err();
         assert!(err.to_string().contains("unknown version"), "{err}");
     }
 
@@ -2244,7 +2273,7 @@ mod tests {
             let tags = Some(BTreeMap::from([("bitcoind".to_string(), tag.to_string())]));
             assert!(
                 matches!(
-                    resolve_images(&catalog(), &tags),
+                    resolve_images(&catalog(), &tags, ImageFlavor::Release),
                     Err(VersionError::BadTag(_))
                 ),
                 "{tag:?}"

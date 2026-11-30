@@ -14,7 +14,7 @@ use signet_core::env::{
 use signet_core::versions::VersionCatalog;
 use signet_db::{EnvironmentRow, PgPool};
 use signet_nostr::{ApiToken, verify_nip98_header};
-use signet_orchestrator::{EnvComponents, EnvSecrets, Orchestrator};
+use signet_orchestrator::{EnvComponents, EnvSecrets, ImageFlavor, Orchestrator};
 use signet_rpc::envelope::{Id, Request, Response};
 use signet_rpc::error::{
     CHAIN_ERROR, ENV_NOT_FOUND, Error, FAUCET_FAILED, FORBIDDEN, INTERNAL_ERROR, INVALID_ADDRESS,
@@ -32,6 +32,7 @@ pub struct AppState {
     catalog: VersionCatalog,
     public_url: String,
     nip98_max_age: Option<Duration>,
+    flavor: ImageFlavor,
 }
 
 pub struct Caller {
@@ -52,6 +53,7 @@ pub fn router(
     catalog: VersionCatalog,
     public_url: String,
     nip98_max_age: Option<Duration>,
+    flavor: ImageFlavor,
 ) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
@@ -63,6 +65,7 @@ pub fn router(
             orchestrator: Arc::new(orchestrator),
             public_url,
             nip98_max_age,
+            flavor,
         })
 }
 
@@ -337,10 +340,11 @@ async fn environment_create(state: &AppState, id: Id, caller: Caller, params: Va
         Err(e) => return Response::error(Some(id), Error::new(INVALID_PARAMS, e.to_string())),
     };
 
-    let images = match signet_orchestrator::resolve_images(&state.catalog, &params.versions) {
-        Ok(images) => images,
-        Err(e) => return Response::error(Some(id), Error::new(INVALID_PARAMS, e.to_string())),
-    };
+    let images =
+        match signet_orchestrator::resolve_images(&state.catalog, &params.versions, state.flavor) {
+            Ok(images) => images,
+            Err(e) => return Response::error(Some(id), Error::new(INVALID_PARAMS, e.to_string())),
+        };
     let expires_at = match resolve_expires_at(params.ttl_secs, Utc::now()) {
         Ok(expires_at) => expires_at,
         Err(e) => return Response::error(Some(id), Error::new(INVALID_PARAMS, e)),
@@ -943,7 +947,7 @@ async fn environment_update(state: &AppState, id: Id, caller: Caller, params: Va
                 );
             }
         },
-        None => match signet_orchestrator::resolve_images(&state.catalog, &None) {
+        None => match signet_orchestrator::resolve_images(&state.catalog, &None, state.flavor) {
             Ok(images) => images,
             Err(e) => return Response::error(Some(id), Error::new(INVALID_PARAMS, e.to_string())),
         },

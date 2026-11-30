@@ -37,6 +37,8 @@ POSTGRES_DB=signet
 POSTGRES_PASSWORD=$PG_PASSWORD
 DATABASE_URL=postgres://signet:$PG_PASSWORD@localhost:5432/signet
 SIGNET_DEV_NSEC=$DEV_NSEC
+# local builds carry :dev; releases use the catalog tags
+SIGNET_IMAGE_FLAVOR=dev
 EOF
 
 # the bitcoind container chowns the mounted bitcoin.conf (its entrypoint runs

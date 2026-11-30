@@ -64,6 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     images: &signet_orchestrator::resolve_images(
                         &signet_core::versions::VersionCatalog::embedded(),
                         &None,
+                        signet_orchestrator::ImageFlavor::Release,
                     )
                     .unwrap(),
                     components,

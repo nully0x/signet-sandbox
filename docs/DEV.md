@@ -41,18 +41,22 @@ follow it with `just dev-reset` — the old compose volumes no longer match.
 just cluster-up                     # k3d cluster + Envoy Gateway stack
 just db-up                          # postgres for the API
 just images-import signet-signer:dev rbitcoin-space:dev   # ship locally built images
-just dev-api                        # API, talking to k3d
+just dev-api                        # API, talking to k3d (SIGNET_IMAGE_FLAVOR=dev)
 ```
 
 `electrs` is the upstream `mempool/electrs:v3.3.0` image; the cluster pulls
 it. The explorer is the patched rbitcoin.space image, built from the pinned
-release plus `deploy/docker/patches/`:
+release plus `deploy/docker/patches/`. Local builds carry `:dev`:
 
 ```bash
-docker build -f deploy/docker/Dockerfile.rbitcoin-space \
-    -t ghcr.io/nully0x/rbitcoin-space:0.2.0 .
-just images-import ghcr.io/nully0x/rbitcoin-space:0.2.0
+docker build -f deploy/docker/Dockerfile.rbitcoin-space -t rbitcoin-space:dev .
+just images-import rbitcoin-space:dev
 ```
+
+Local mode (`signet-cli local`, `just dev-api`) sets
+`SIGNET_IMAGE_FLAVOR=dev`, so the explorer resolves to `rbitcoin-space:dev`
+and nothing is pulled. CI publishes the catalog tag
+(`ghcr.io/nully0x/rbitcoin-space:0.2.0`), which `release` mode uses.
 
 ### Dashboard loop
 
