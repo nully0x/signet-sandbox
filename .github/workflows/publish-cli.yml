@@ -80,7 +80,11 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Build
-        run: cargo build --release -p signet-cli --target ${{ matrix.target }}
+        run: |
+          # `signet --version` must match the tag; install.sh compares it.
+          export SIGNET_VERSION="${{ steps.meta.outputs.version }}"
+          export SIGNET_VERSION="${SIGNET_VERSION#v}"
+          cargo build --release -p signet-cli --target ${{ matrix.target }}
 
       - name: Package
         run: |

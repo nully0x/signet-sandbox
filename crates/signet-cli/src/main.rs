@@ -55,7 +55,7 @@ impl From<CallError> for CliError {
 #[derive(Parser)]
 #[command(
     name = "signet",
-    version,
+    version = env!("SIGNET_VERSION"),
     about = "Provision and drive Signet Sandbox environments"
 )]
 struct Cli {
