@@ -6,6 +6,7 @@
 
   let name = $state('')
   let ttl = $state('20m')
+  let node = $state<'bitcoind' | 'rbitcoin'>('bitcoind')
   let explorer = $state(true)
   let faucet = $state(true)
   let wantIndexer = $state(false)
@@ -21,6 +22,7 @@
   // Lightning does not need the indexer; electrs is an opt-in
   // component for wallets that track on-chain state via Electrum.
   const indexer = $derived(wantIndexer)
+  const rbitcoin = $derived(node === 'rbitcoin')
   const invalidInstances = $derived(
     instances.filter((n) => !DNS_LABEL.test(n)),
   )
@@ -59,15 +61,18 @@
     try {
       await api.create({
         name: name.trim(),
+        node,
         ttl_secs: ttl.trim() ? parseTtlSeconds(ttl.trim()) : null,
         components: {
-          indexer,
-          faucet,
+          indexer: rbitcoin ? false : indexer,
+          faucet: rbitcoin ? false : faucet,
           explorer,
-          lightning: instances.map((n) => ({
-            name: n,
-            implementation: instanceImpls[n] ?? 'lnd',
-          })),
+          lightning: rbitcoin
+            ? []
+            : instances.map((n) => ({
+                name: n,
+                implementation: instanceImpls[n] ?? 'lnd',
+              })),
         },
       })
       onCreated(name.trim())
@@ -89,12 +94,21 @@
       <Input id="f-ttl" bind:value={ttl} placeholder="20m" spellcheck="false" />
     </Field>
 
-    <Field label="components">
-      <label class="check"><input type="checkbox" bind:checked={wantIndexer} /> indexer (electrs)</label>
-      <label class="check"><input type="checkbox" bind:checked={faucet} /> faucet</label>
-      <label class="check"><input type="checkbox" bind:checked={explorer} /> explorer (mempool)</label>
+    <Field label="node backend">
+      <label class="check"><input type="radio" name="node" value="bitcoind" bind:group={node} /> bitcoin core (bitcoind)</label>
+      <label class="check"><input type="radio" name="node" value="rbitcoin" bind:group={node} /> rbitcoin (on-chain only)</label>
+      {#if rbitcoin}
+        <span class="note">rbitcoin serves its own Esplora and Electrum. No signer, faucet, or lightning.</span>
+      {/if}
     </Field>
 
+    <Field label="components">
+      <label class="check"><input type="checkbox" bind:checked={wantIndexer} disabled={rbitcoin} /> indexer (electrs)</label>
+      <label class="check"><input type="checkbox" bind:checked={faucet} disabled={rbitcoin} /> faucet</label>
+      <label class="check"><input type="checkbox" bind:checked={explorer} /> explorer (rbitcoin.space)</label>
+    </Field>
+
+    {#if !rbitcoin}
     <Field label="lightning instances" for="f-instance">
       <div class="add-row">
         <Input
@@ -130,6 +144,7 @@
         {/if}
       </div>
     </Field>
+    {/if}
 
     {#if error}
       <p class="error-text">{error}</p>
@@ -156,6 +171,10 @@
     accent-color: var(--accent);
   }
   .check:has(input:disabled) {
+    color: var(--dim);
+  }
+  .note {
+    font-size: 0.75rem;
     color: var(--dim);
   }
   .add-row {

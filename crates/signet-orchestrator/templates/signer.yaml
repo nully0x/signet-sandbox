@@ -21,7 +21,7 @@ spec:
           args: ["run"]
           env:
             - name: BITCOIN_RPC_URL
-              value: http://bitcoind:38332
+              value: http://SIGNER_RPC_HOST:38332
             - name: BITCOIN_RPC_USER
               valueFrom:
                 secretKeyRef:
@@ -43,6 +43,8 @@ spec:
               value: "101"
             - name: SIGNER_WALLET
               value: faucet
+            - name: SIGNER_WALLETLESS
+              value: "SIGNER_WALLETLESS_VALUE"
             - name: RUST_LOG
               value: info
           resources:

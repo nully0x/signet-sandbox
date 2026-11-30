@@ -57,6 +57,10 @@ pub struct ConnectionBundle {
     pub block_policy: BlockPolicy,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub versions: Option<BTreeMap<String, String>>,
+    /// User-facing notes about the environment, such as the rbitcoin
+    /// backend's on-chain-only scope. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
 }
@@ -79,6 +83,7 @@ mod tests {
             signet_challenge: "5121030000ae".into(),
             block_policy: BlockPolicy::Interval30s,
             versions: None,
+            warnings: Vec::new(),
             expires_at: None,
         }
     }
@@ -95,6 +100,7 @@ mod tests {
             "explorer_url",
             "faucet_url",
             "lightning",
+            "warnings",
             "expires_at",
             "tier",
         ] {
@@ -198,12 +204,12 @@ mod tests {
         let mut b = core_bundle();
         b.versions = Some(BTreeMap::from([(
             "bitcoind".to_string(),
-            "bitcoin/bitcoin:29.4".to_string(),
+            "bitcoin/bitcoin:31.2".to_string(),
         )]));
         let json = serde_json::to_value(b).unwrap();
         assert_eq!(
             json["versions"]["bitcoind"],
-            serde_json::json!("bitcoin/bitcoin:29.4")
+            serde_json::json!("bitcoin/bitcoin:31.2")
         );
     }
 }

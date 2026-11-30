@@ -12,83 +12,64 @@ spec:
       labels:
         app: explorer
     spec:
+      # The rbitcoin.space image runs as the distroless nonroot user and
+      # keeps one SQLite file per network under DATA_DIR.
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
       containers:
         - name: explorer
-          image: mempool/backend:v3.3.1
+          image: rbitcoin-space:dev
           imagePullPolicy: IfNotPresent
           env:
-            - name: MEMPOOL_NETWORK
-              value: signet
-            - name: MEMPOOL_BACKEND
-              value: electrum
-            - name: CORE_RPC_HOST
-              value: bitcoind
-            - name: CORE_RPC_PORT
+            - name: LISTEN_ADDR
+              value: 0.0.0.0:8080
+            - name: WEB_DIR
+              value: /srv/web
+            - name: DATA_DIR
+              value: /data
+            - name: SIGNET_RPC_HOST
+              value: EXPLORER_RPC_HOST
+            - name: SIGNET_RPC_PORT
               value: "38332"
-            - name: CORE_RPC_USERNAME
+            - name: SIGNET_RPC_USER
               valueFrom:
                 secretKeyRef:
                   name: signet-secrets
                   key: BITCOIN_RPC_USER
-            - name: CORE_RPC_PASSWORD
+            - name: SIGNET_RPC_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: signet-secrets
                   key: BITCOIN_RPC_PASSWORD
-            - name: ELECTRUM_HOST
-              value: electrs
-            - name: ELECTRUM_PORT
-              value: "60401"
-            - name: ELECTRUM_TLS_ENABLED
-              value: "false"
-            - name: DATABASE_ENABLED
-              value: "false"
-            - name: STATISTICS_ENABLED
-              value: "false"
-          ports:
-            - name: api
-              containerPort: 8999
-          readinessProbe:
-            httpGet:
-              path: /api/v1/blocks
-              port: api
-            initialDelaySeconds: 10
-            periodSeconds: 10
-          resources:
-            requests:
-              cpu: 100m
-              memory: 512Mi
-            limits:
-              memory: 1Gi
-        - name: explorer-web
-          image: mempool/frontend:v3.3.1
-          imagePullPolicy: IfNotPresent
-          env:
-            - name: BACKEND_MAINNET_HTTP_HOST
-              value: localhost
-            - name: BACKEND_MAINNET_HTTP_PORT
-              value: "8999"
-            - name: FRONTEND_HTTP_PORT
-              value: "8080"
-            - name: SIGNET_ENABLED
+            - name: SIGNET_ESPLORA_URL
+              value: EXPLORER_ESPLORA_URL
+            - name: SIGNET_ELECTRUM_ADDR
+              value: EXPLORER_ELECTRUM_ADDR
+            - name: SIGNET_MEMPOOL_ENABLED
               value: "true"
-            - name: MAINNET_ENABLED
-              value: "false"
           ports:
             - name: http
               containerPort: 8080
           readinessProbe:
             httpGet:
-              path: /
+              path: /healthz
               port: http
-            initialDelaySeconds: 5
+            initialDelaySeconds: 10
             periodSeconds: 10
           resources:
             requests:
-              cpu: 10m
-              memory: 64Mi
-            limits:
+              cpu: 100m
               memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

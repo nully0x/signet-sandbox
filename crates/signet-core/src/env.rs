@@ -6,6 +6,10 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, JsonSchema, Serialize, Deserialize)]
 pub struct CreateParams {
     pub name: String,
+    /// The node the environment runs. Bitcoin Core is the default; the
+    /// rbitcoin node self-hosts Esplora and Electrum and is on-chain only.
+    #[serde(default)]
+    pub node: NodeBackend,
     #[serde(default)]
     pub block_policy: Option<BlockPolicy>,
     #[serde(default)]
@@ -14,6 +18,34 @@ pub struct CreateParams {
     pub versions: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub ttl_secs: Option<i64>,
+}
+
+/// The node implementation a sandbox runs. `rbitcoin` bundles its own
+/// Esplora and Electrum, so it needs no indexer, signer, faucet or
+/// Lightning; `bitcoind` is Bitcoin Core and pairs with mempool/electrs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeBackend {
+    #[default]
+    Bitcoind,
+    Rbitcoin,
+}
+
+impl NodeBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bitcoind => "bitcoind",
+            Self::Rbitcoin => "rbitcoin",
+        }
+    }
+
+    /// Read the stored column; anything but `rbitcoin` is Bitcoin Core.
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "rbitcoin" => Self::Rbitcoin,
+            _ => Self::Bitcoind,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, JsonSchema, Serialize, Deserialize)]

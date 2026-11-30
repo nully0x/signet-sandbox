@@ -8,11 +8,13 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use signet_core::bundle::{ConnectionBundle, LightningConnection};
-use signet_core::env::{BlockPolicy, CreateParams, EnvStatus, LightningImplementation};
+use signet_core::env::{
+    BlockPolicy, CreateParams, EnvStatus, LightningImplementation, NodeBackend,
+};
 use signet_core::versions::VersionCatalog;
 use signet_db::{EnvironmentRow, PgPool};
 use signet_nostr::{ApiToken, verify_nip98_header};
-use signet_orchestrator::{EnvComponents, EnvSecrets, Orchestrator};
+use signet_orchestrator::{EnvComponents, EnvSecrets, ImageFlavor, Orchestrator};
 use signet_rpc::envelope::{Id, Request, Response};
 use signet_rpc::error::{
     CHAIN_ERROR, ENV_NOT_FOUND, Error, FAUCET_FAILED, FORBIDDEN, INTERNAL_ERROR, INVALID_ADDRESS,
@@ -30,6 +32,7 @@ pub struct AppState {
     catalog: VersionCatalog,
     public_url: String,
     nip98_max_age: Option<Duration>,
+    flavor: ImageFlavor,
 }
 
 pub struct Caller {
@@ -50,6 +53,7 @@ pub fn router(
     catalog: VersionCatalog,
     public_url: String,
     nip98_max_age: Option<Duration>,
+    flavor: ImageFlavor,
 ) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
@@ -61,6 +65,7 @@ pub fn router(
             orchestrator: Arc::new(orchestrator),
             public_url,
             nip98_max_age,
+            flavor,
         })
 }
 
@@ -335,10 +340,11 @@ async fn environment_create(state: &AppState, id: Id, caller: Caller, params: Va
         Err(e) => return Response::error(Some(id), Error::new(INVALID_PARAMS, e.to_string())),
     };
 
-    let images = match signet_orchestrator::resolve_images(&state.catalog, &params.versions) {
-        Ok(images) => images,
-        Err(e) => return Response::error(Some(id), Error::new(INVALID_PARAMS, e.to_string())),
-    };
+    let images =
+        match signet_orchestrator::resolve_images(&state.catalog, &params.versions, state.flavor) {
+            Ok(images) => images,
+            Err(e) => return Response::error(Some(id), Error::new(INVALID_PARAMS, e.to_string())),
+        };
     let expires_at = match resolve_expires_at(params.ttl_secs, Utc::now()) {
         Ok(expires_at) => expires_at,
         Err(e) => return Response::error(Some(id), Error::new(INVALID_PARAMS, e)),
@@ -376,10 +382,30 @@ async fn environment_create(state: &AppState, id: Id, caller: Caller, params: Va
     if let Err(message) = validate_lightning(&params.components.lightning) {
         return Response::error(Some(id), Error::new(INVALID_PARAMS, message));
     }
+    if params.node == NodeBackend::Rbitcoin {
+        if params.components.faucet {
+            return Response::error(
+                Some(id),
+                Error::new(
+                    INVALID_PARAMS,
+                    "the faucet is not available with the rbitcoin backend",
+                ),
+            );
+        }
+        if !params.components.lightning.is_empty() {
+            return Response::error(
+                Some(id),
+                Error::new(
+                    INVALID_PARAMS,
+                    "lightning is not available with the rbitcoin backend",
+                ),
+            );
+        }
+    }
 
     // Lightning needs only the chain backend; electrs stays opt-in for
     // wallets that track on-chain state over Electrum.
-    let indexer = params.components.indexer;
+    let indexer = params.components.indexer && params.node == NodeBackend::Bitcoind;
 
     let env_id = Uuid::now_v7();
     let key = signet_signer::generate_key();
@@ -397,7 +423,11 @@ async fn environment_create(state: &AppState, id: Id, caller: Caller, params: Va
     };
 
     let rpc_endpoint = format!("{}/env/{env_id}/rpc", state.public_url);
-    let electrs_requested = indexer || params.components.explorer;
+    let electrs_requested = match params.node {
+        NodeBackend::Bitcoind => indexer || params.components.explorer,
+        // rbitcoin serves Electrum itself; expose it for wallet clients.
+        NodeBackend::Rbitcoin => true,
+    };
     let explorer_port = if params.components.explorer && state.orchestrator.uses_explorer_ports() {
         match signet_db::next_explorer_port(
             &state.pool,
@@ -470,6 +500,7 @@ async fn environment_create(state: &AppState, id: Id, caller: Caller, params: Va
         npub_owner: &caller.npub,
         block_policy: policy_as_str(params.block_policy.unwrap_or(BlockPolicy::Interval30s)),
         signet_challenge: &key.challenge,
+        node_backend: params.node.as_str(),
         component_explorer: params.components.explorer,
         component_indexer: indexer,
         component_faucet: params.components.faucet,
@@ -542,6 +573,7 @@ async fn environment_create(state: &AppState, id: Id, caller: Caller, params: Va
         secrets: &secrets,
         images: &images,
         components: EnvComponents {
+            node: params.node,
             indexer,
             faucet: params.components.faucet,
             explorer: params.components.explorer,
@@ -626,7 +658,7 @@ async fn environment_get(state: &AppState, id: Id, caller: Caller, params: Value
     let status = if row.status == "provisioning"
         && state
             .orchestrator
-            .core_ready(&short_id(row.id))
+            .core_ready(&short_id(row.id), NodeBackend::from_db(&row.node_backend))
             .await
             .unwrap_or(false)
     {
@@ -653,7 +685,13 @@ async fn bundle_response(
         .await
         .ok()
         .map(|(u, p)| format!("{u}:{p}"));
-    let lightning = lightning_connections(state, row.id, status).await;
+    // The rbitcoin backend has no Lightning. Ignore any stale instance rows
+    // an older update left behind, and never exec into a pod that cannot run.
+    let lightning = if row.node_backend == "rbitcoin" {
+        BTreeMap::new()
+    } else {
+        lightning_connections(state, row.id, status).await
+    };
     let explorer_url = state.orchestrator.explorer_url(
         row.component_explorer,
         &short_id(row.id),
@@ -847,6 +885,15 @@ async fn environment_update(state: &AppState, id: Id, caller: Caller, params: Va
     if let Err(message) = validate_lightning(&params.components.lightning) {
         return Response::error(Some(id), Error::new(INVALID_PARAMS, message));
     }
+    if row.node_backend == "rbitcoin" && !params.components.lightning.is_empty() {
+        return Response::error(
+            Some(id),
+            Error::new(
+                INVALID_PARAMS,
+                "lightning is not available with the rbitcoin backend",
+            ),
+        );
+    }
 
     let existing = match signet_db::get_lightning_instances(&state.pool, row.id).await {
         Ok(existing) => existing,
@@ -900,7 +947,7 @@ async fn environment_update(state: &AppState, id: Id, caller: Caller, params: Va
                 );
             }
         },
-        None => match signet_orchestrator::resolve_images(&state.catalog, &None) {
+        None => match signet_orchestrator::resolve_images(&state.catalog, &None, state.flavor) {
             Ok(images) => images,
             Err(e) => return Response::error(Some(id), Error::new(INVALID_PARAMS, e.to_string())),
         },
@@ -1304,6 +1351,11 @@ fn bundle_for(
     explorer_url: Option<String>,
     indexer_endpoint: Option<String>,
 ) -> ConnectionBundle {
+    let warnings = if row.node_backend == "rbitcoin" {
+        vec!["rbitcoin backend: on-chain only; no lightning, signer, or faucet".to_string()]
+    } else {
+        Vec::new()
+    };
     ConnectionBundle {
         environment_id: row.id.to_string(),
         status,
@@ -1323,6 +1375,7 @@ fn bundle_for(
             .versions
             .as_ref()
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        warnings,
         expires_at: row.expires_at,
     }
 }
@@ -1618,6 +1671,7 @@ mod tests {
             status: "provisioning".into(),
             block_policy: "interval_30s".into(),
             signet_challenge: "512100ae".into(),
+            node_backend: "bitcoind".into(),
             component_explorer: false,
             component_indexer: false,
             component_faucet: false,
@@ -1662,6 +1716,7 @@ mod tests {
             status: "ready".into(),
             block_policy: "interval_30s".into(),
             signet_challenge: "512100ae".into(),
+            node_backend: "bitcoind".into(),
             component_explorer: false,
             component_indexer: false,
             component_faucet: false,
@@ -1693,6 +1748,43 @@ mod tests {
     }
 
     #[test]
+    fn bundle_warns_on_the_rbitcoin_backend() {
+        let row = EnvironmentRow {
+            id: Uuid::now_v7(),
+            name: "x".into(),
+            npub_owner: "npub1x".into(),
+            workspace_id: None,
+            status: "ready".into(),
+            block_policy: "interval_30s".into(),
+            signet_challenge: "512100ae".into(),
+            node_backend: "rbitcoin".into(),
+            component_explorer: true,
+            component_indexer: false,
+            component_faucet: false,
+            rpc_endpoint: "http://x/rpc".into(),
+            electrum_port: Some(20000),
+            explorer_port: Some(20100),
+            faucet_endpoint: None,
+            ln_endpoint: None,
+            ttl_secs: None,
+            created_at: Utc::now(),
+            expires_at: None,
+            current_snapshot_id: None,
+            versions: None,
+        };
+        let json = serde_json::to_value(bundle_for(
+            &row,
+            EnvStatus::Ready,
+            None,
+            BTreeMap::new(),
+            Some("http://192.168.100.2:20100".to_string()),
+            Some("tcp://192.168.100.2:20000".to_string()),
+        ))
+        .unwrap();
+        assert!(json["warnings"].as_array().is_some_and(|w| !w.is_empty()));
+    }
+
+    #[test]
     fn bundle_carries_the_composed_endpoints() {
         let row = EnvironmentRow {
             id: Uuid::now_v7(),
@@ -1702,6 +1794,7 @@ mod tests {
             status: "ready".into(),
             block_policy: "interval_30s".into(),
             signet_challenge: "512100ae".into(),
+            node_backend: "bitcoind".into(),
             component_explorer: true,
             component_indexer: true,
             component_faucet: false,

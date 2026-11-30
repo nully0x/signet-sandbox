@@ -15,36 +15,32 @@ spec:
     spec:
       containers:
         - name: electrs
-          image: electrs:dev
+          image: mempool/electrs:v3.3.0
           imagePullPolicy: IfNotPresent
-          command: ["electrs", "--cookie-file=/etc/electrs/cookie"]
-          env:
-            - name: ELECTRS_NETWORK
-              value: signet
-            - name: ELECTRS_DB_DIR
-              value: /data
-            - name: ELECTRS_DAEMON_RPC_ADDR
-              value: bitcoind:38332
-            - name: ELECTRS_DAEMON_P2P_ADDR
-              value: bitcoind:38333
-            - name: ELECTRS_ELECTRUM_RPC_ADDR
-              value: 0.0.0.0:60401
-            - name: ELECTRS_MAGIC
-              valueFrom:
-                secretKeyRef:
-                  name: signet-secrets
-                  key: SIGNET_MAGIC
-            - name: RUST_LOG
-              value: info
+          # mempool/electrs serves both Electrum and the Esplora REST API the
+          # explorer reads. It fetches blocks over RPC (--jsonrpc-import) and
+          # authenticates with the cookie file at <daemon-dir>/.cookie; it has
+          # no p2p path, so a custom signet needs no magic here.
+          command:
+            - electrs
+            - --network=signet
+            - --jsonrpc-import
+            - --db-dir=/data
+            - --daemon-dir=/etc/electrs
+            - --daemon-rpc-addr=bitcoind:38332
+            - --electrum-rpc-addr=0.0.0.0:60401
+            - --http-addr=0.0.0.0:3000
+          ports:
+            - name: electrum
+              containerPort: 60401
+            - name: http
+              containerPort: 3000
           volumeMounts:
             - name: rpc-cookie
               mountPath: /etc/electrs
               readOnly: true
             - name: data
               mountPath: /data
-          ports:
-            - name: electrum
-              containerPort: 60401
           readinessProbe:
             tcpSocket:
               port: electrum
@@ -61,8 +57,10 @@ spec:
           secret:
             secretName: signet-secrets
             items:
+              # mempool/electrs appends the network to --daemon-dir, so the
+              # cookie lives under signet/.
               - key: BITCOIN_RPC_COOKIE
-                path: cookie
+                path: signet/.cookie
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -82,4 +80,7 @@ spec:
   ports:
     - name: electrum
       port: 60401
-      targetPort: 60401
+      targetPort: electrum
+    - name: http
+      port: 3000
+      targetPort: http

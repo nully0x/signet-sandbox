@@ -92,11 +92,14 @@ export interface Bundle {
   signet_challenge: string
   block_policy: string
   versions: Record<string, string> | null
+  warnings?: string[]
   expires_at: string | null
 }
 
 export interface CreateRequest {
   name: string
+  /** `bitcoind` (default) or `rbitcoin`. */
+  node?: 'bitcoind' | 'rbitcoin'
   ttl_secs: number | null
   components: {
     explorer: boolean

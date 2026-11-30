@@ -162,25 +162,13 @@ Lock files, generated files, and vendored code get their own commits.
     ErrImagePull. Verify inside the node before assuming:
     `docker exec k3d-signet-server-0 crictl img | grep <image>`, then
     `kubectl delete pod` to force a clean pull retry.
-15. **electrs on a custom signet needs the per-env magic.** electrs
-    publishes NO official docker image — build `electrs:dev` from
-    `deploy/docker/Dockerfile.electrs` (pinned via `ELECTRS_VERSION` ARG,
-    re-declared INSIDE the build stage or the build-arg is empty) and
-    `k3d image import`. Upstream's Dockerfile has no ENTRYPOINT, so the
-    pod needs `command: ["electrs", "--cookie-file=…"]` or the container
-    exits 0 instantly (`Completed`). Signet p2p magic is derived from the
-    challenge: `sha256d(compactsize(challenge) || challenge)[0..4]`
-    (Core: kernel/chainparams.cpp); electrs assumes the DEFAULT signet
-    magic and its p2p task dies with "receiving on an empty and
-    disconnected channel" on mismatch — the orchestrator derives it into
-    `signet-secrets/SIGNET_MAGIC` and the electrs STS reads
-    `ELECTRS_MAGIC` from there. Auth is `--cookie-file` only (no inline
-    `--cookie` in 0.11+); sync is p2p-only (`--jsonrpc-import` was
-    removed; `ELECTRS_JSONRPC_IMPORT` is silently ignored). Building
-    pre-0.11 tags needs `--build-arg SYSTEM_ROCKSDB=0`: trixie's
-    librocksdb 9.x headers do not match the old electrs-rocksdb fork,
-    so the vendored rocksdb source must compile instead (slow build,
-    needs docker RAM).
+15. **electrs must serve Esplora REST and fetch over RPC.** The explorer
+    reads Esplora REST, which romanz/electrs does not serve, so the
+    indexer is the upstream `mempool/electrs:v3.3.0` image. It has no p2p
+    path: `--jsonrpc-import` fetches blocks over RPC, so a custom signet
+    needs no magic. It authenticates by reading `<daemon-dir>/.cookie`, so
+    the secret is mounted at `/etc/electrs/.cookie`; it serves Electrum on
+    60401 and Esplora on 3000.
 16. **Gateway coexistence and klipper host ports.** Envoy Gateway is the
     edge (see docs/GATEWAY.md); Traefik coexists until the cluster
     recreate. Two LoadBalancer Services claiming host port 80 on one node
@@ -206,3 +194,18 @@ Lock files, generated files, and vendored code get their own commits.
     rollback can eat it. Add capacity by re-partitioning that window,
     never by appending a range. Hosted (DNS env host) publishes nothing
     per env — the gateway carries it on 80/443.
+18. **rbitcoin.space expects rbitcoin's Esplora stamps.** Its mempool
+    tracker needs `X-Bitcoin-Chain-Tip`, which a standard Esplora does not
+    send. `deploy/docker/patches/rbitcoin-space-chain-tip.patch` falls
+    back to `/blocks/tip/height`, and the image build applies it. Its
+    projected blocks call `getmempoolcluster` and
+    `getmempoolfeeratediagram`, which Bitcoin Core 31 adds; the default
+    bitcoind is 31.2. It needs a writable `DATA_DIR` for its SQLite
+    files, and serves signet under `/signet` (root serves the shell).
+19. **The node backend is per environment.** `bitcoind` (default) runs the
+    signer, faucet, mempool/electrs, and Lightning. `rbitcoin` bundles
+    Esplora and Electrum and is on-chain only: no signer, faucet, or
+    Lightning (create rejects those). The explorer points at `electrs:3000`
+    for Core and `rbitcoin:3000` for rbitcoin, and `core_ready` checks the
+    matching StatefulSet. rbitcoin has no wallet RPCs and runs as uid 10001
+    with its datadir under `/data/datadir`.

@@ -29,7 +29,7 @@ spec:
     spec:
       initContainers:
         - name: init-config
-          image: bitcoin/bitcoin:29.4
+          image: bitcoin/bitcoin:31.2
           command: ["/bin/sh", "-c"]
           args:
             - |
@@ -65,7 +65,7 @@ spec:
               mountPath: /bitcoin
       containers:
         - name: bitcoind
-          image: bitcoin/bitcoin:29.4
+          image: bitcoin/bitcoin:31.2
           env:
             - name: BITCOIN_DATA
               value: /bitcoin

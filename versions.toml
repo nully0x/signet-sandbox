@@ -10,14 +10,19 @@
 # violates one. Add a `requires` only for verified incompatibilities —
 # the constraint is enforced hard at create time.
 
-[bitcoind."29.4"]
+# 31 is the first release with the cluster-mempool RPCs (getmempoolcluster,
+# getmempoolfeeratediagram) the explorer's projected blocks read.
+[bitcoind."31.2"]
 default = true
 
-[electrs."0.11.1"]
+# The Rust node with built-in Esplora and Electrum. On-chain only.
+[rbitcoin."0.9.2"]
 default = true
 
-[electrs."0.10.9"]
-
+# mempool/electrs serves Electrum and Esplora REST, and fetches over RPC.
+# It is published upstream, so the sandbox does not build it.
+[electrs."v3.3.0"]
+default = true
 
 [lnd."v0.21.4-beta"]
 default = true
@@ -29,5 +34,5 @@ requires = { bitcoind = ">= 24" }
 [cln."v26.06.10"]
 default = true
 
-[explorer."v3.3.1"]
+[explorer."0.2.0"]
 default = true

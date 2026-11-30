@@ -47,10 +47,17 @@ pub const IMAGES: &[(&str, &[&str])] = &[
     ("signet-api:latest", &[]),
     ("signet-signer:latest", &["signet-signer:dev"]),
     ("signet-faucet:latest", &["signet-faucet:dev"]),
-    ("electrs:latest", &["electrs:dev", "electrs:0.11.1"]),
-    ("bitcoin/bitcoin:29.4", &[]),
-    ("mempool/backend:v3.3.1", &[]),
-    ("mempool/frontend:v3.3.1", &[]),
+    // electrs is published upstream; rbitcoin-space is built locally (the
+    // patch) and retagged onto the ref the orchestrator resolves.
+    ("mempool/electrs:v3.3.0", &[]),
+    ("bitcoin/bitcoin:31.2", &[]),
+    (
+        "rbitcoin-space:dev",
+        &[
+            "rbitcoin-space:0.2.0",
+            "ghcr.io/nully0x/rbitcoin-space:0.2.0",
+        ],
+    ),
 ];
 
 fn full_image(registry: &str, name: &str) -> String {
@@ -545,7 +552,7 @@ fn wait_for_node(bin: &Path) -> anyhow::Result<()> {
 /// normalized the way kubelet does it — a repo without a registry lives on
 /// docker.io under `library` — or the exact-name lookup never matches.
 fn required_refs(name: &str, retags: &[&str]) -> Vec<String> {
-    if retags.is_empty() {
+    let mut refs = if retags.is_empty() {
         if name.contains('/') {
             vec![format!("docker.io/{name}")]
         } else {
@@ -553,7 +560,16 @@ fn required_refs(name: &str, retags: &[&str]) -> Vec<String> {
         }
     } else {
         retags.iter().map(|t| fully_qualified(t)).collect()
+    };
+    // A `:dev` source is the ref the dev orchestrator uses; make sure it
+    // exists under its own name, not only under the versioned retags.
+    if name.ends_with(":dev") {
+        let source = fully_qualified(name);
+        if !refs.contains(&source) {
+            refs.push(source);
+        }
     }
+    refs
 }
 
 /// Docker's name normalization: a repo with a path component lives under
@@ -613,10 +629,14 @@ fn ensure_images() -> anyhow::Result<()> {
         }
 
         // Host docker first: transfer without touching the registry.
+        // Prefer a local build: the source tag, the registry ref, then the
+        // retag names (the `:dev` tag a local build usually carries).
         let host_candidates: Vec<String> = if name.contains('/') {
             vec![name.to_string()]
         } else {
-            vec![name.to_string(), image(name)]
+            let mut candidates = vec![name.to_string(), image(name)];
+            candidates.extend(retags.iter().map(|t| t.to_string()));
+            candidates
         };
         let host_ref = host_candidates
             .iter()
@@ -681,6 +701,16 @@ fn ensure_images() -> anyhow::Result<()> {
                 }
                 Err(e) => println!("  host transfer failed ({e}); falling back to the registry"),
             }
+        }
+
+        // A `:dev` source is a local build, never a registry reference.
+        if !done && name.ends_with(":dev") {
+            println!(
+                "[{}/{total}] {label} — local build is missing; build {name} and rerun",
+                index + 1
+            );
+            failed.push(label.clone());
+            continue;
         }
 
         // Remote pull into the node's containerd.
@@ -995,13 +1025,33 @@ mod tests {
         for name in names {
             assert!(name.contains(':'), "{name} must pin a tag");
         }
-        // The env templates reference these exact tags.
-        for required in ["signet-signer:dev", "electrs:dev", "electrs:0.11.1"] {
+        for required in ["signet-signer:dev", "rbitcoin-space:0.2.0"] {
             assert!(
                 IMAGES.iter().any(|(_, retags)| retags.contains(&required)),
                 "{required} missing"
             );
         }
+        for source in ["mempool/electrs:v3.3.0", "rbitcoin-space:dev"] {
+            assert!(
+                IMAGES.iter().any(|(name, _)| *name == source),
+                "{source} missing"
+            );
+        }
+    }
+
+    #[test]
+    fn dev_source_ref_is_required() {
+        let refs = required_refs(
+            "rbitcoin-space:dev",
+            &[
+                "rbitcoin-space:0.2.0",
+                "ghcr.io/nully0x/rbitcoin-space:0.2.0",
+            ],
+        );
+        assert!(
+            refs.contains(&"docker.io/library/rbitcoin-space:dev".to_string()),
+            "{refs:?}"
+        );
     }
 
     #[test]
@@ -1015,12 +1065,12 @@ mod tests {
             "ghcr.io/nully0x/electrs:latest"
         );
         assert_eq!(
-            full_image("ghcr.io/nully0x", "bitcoin/bitcoin:29.4"),
-            "bitcoin/bitcoin:29.4"
+            full_image("ghcr.io/nully0x", "bitcoin/bitcoin:31.2"),
+            "bitcoin/bitcoin:31.2"
         );
         assert_eq!(
-            full_image("example.com/mine", "mempool/backend:v3.3.1"),
-            "mempool/backend:v3.3.1"
+            full_image("example.com/mine", "bitcoin/bitcoin:31.2"),
+            "bitcoin/bitcoin:31.2"
         );
     }
 

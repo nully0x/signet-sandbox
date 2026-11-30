@@ -129,6 +129,7 @@ spec:
             - { name: SIGNET_API_LISTEN, value: 0.0.0.0:8081 }
             - { name: SIGNET_API_PUBLIC_URL, value: API_PUBLIC_PLACEHOLDER }
             - { name: SIGNET_ENV_HOST, value: ENV_HOST_PLACEHOLDER }
+            - { name: SIGNET_IMAGE_FLAVOR, value: dev }
           ports:
             - { containerPort: 8081 }
           readinessProbe:

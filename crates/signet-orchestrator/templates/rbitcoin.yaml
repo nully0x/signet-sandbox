@@ -1,0 +1,106 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rbitcoin
+spec:
+  serviceName: rbitcoin
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rbitcoin
+  template:
+    metadata:
+      labels:
+        app: rbitcoin
+    spec:
+      # The upstream image runs as uid/gid 10001 and keeps its datadir at
+      # /data/datadir; fsGroup lets that user write the fresh volume.
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: rbitcoin
+          image: ghcr.io/rbitcoin-org/rbitcoin:0.9.2
+          imagePullPolicy: IfNotPresent
+          # Self-hosted Esplora (TCP) and Electrum; --sh-index builds the
+          # address index both need. No signer or Lightning: this backend is
+          # on-chain only until Ark lands.
+          args:
+            - --network=signet
+            - --signet-challenge=$(SIGNET_CHALLENGE)
+            - --sh-index
+            - --listen=0.0.0.0:38333
+            - --rpc-listen=0.0.0.0:38332
+            - --rpc-cookie-file=/run/secrets/rpc-cookie
+            - --rpc-cookie-perms=all
+            - --electrum-listen=0.0.0.0:60401
+            - --esplora-listen=0.0.0.0:3000
+          env:
+            - name: SIGNET_CHALLENGE
+              valueFrom:
+                secretKeyRef:
+                  name: signet-secrets
+                  key: SIGNET_CHALLENGE
+          ports:
+            - name: rpc
+              containerPort: 38332
+            - name: p2p
+              containerPort: 38333
+            - name: electrum
+              containerPort: 60401
+            - name: esplora
+              containerPort: 3000
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: rpc-cookie
+              mountPath: /run/secrets
+              readOnly: true
+          readinessProbe:
+            tcpSocket:
+              port: rpc
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+      volumes:
+        - name: rpc-cookie
+          secret:
+            secretName: signet-secrets
+            items:
+              - key: BITCOIN_RPC_COOKIE
+                path: rpc-cookie
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rbitcoin
+spec:
+  selector:
+    app: rbitcoin
+  ports:
+    - name: rpc
+      port: 38332
+      targetPort: rpc
+    - name: p2p
+      port: 38333
+      targetPort: p2p
+    - name: electrum
+      port: 60401
+      targetPort: electrum
+    - name: esplora
+      port: 3000
+      targetPort: esplora

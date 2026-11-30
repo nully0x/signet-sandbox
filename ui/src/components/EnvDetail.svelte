@@ -230,6 +230,10 @@
     </Badge>
   </header>
 
+  {#if bundle.warnings?.length}
+    <p class="note">{bundle.warnings.join(' ')}</p>
+  {/if}
+
   <Tabs tabs={TABS} active={tab} onchange={(id) => (tab = id)} />
 
   {#if tab === 'overview'}
