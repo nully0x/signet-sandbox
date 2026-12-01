@@ -4,10 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::Context as _;
 use nostr::nips::nip19::ToBech32 as _;
+use signet_core::versions::VersionCatalog;
 
 pub const CLUSTER: &str = "signet";
 pub const DEFAULT_LOCAL_API: &str = "http://localhost:8081";
@@ -39,26 +41,49 @@ pub fn profile_credentials_apply(common: &crate::Common) -> bool {
         && common.nsec.as_deref().is_none_or(str::is_empty)
 }
 
-/// Every image an environment manifest can reference: (name to pull, local
-/// retags). Names without a `/` are ours and live under the registry; names
-/// with a `/` are upstream (docker.io) and are pulled as-is. The retags map
-/// registry pulls onto the `:dev` tags the env templates reference.
-pub const IMAGES: &[(&str, &[&str])] = &[
-    ("signet-api:latest", &[]),
-    ("signet-signer:latest", &["signet-signer:dev"]),
-    ("signet-faucet:latest", &["signet-faucet:dev"]),
-    // electrs is published upstream; rbitcoin-space is built locally (the
-    // patch) and retagged onto the ref the orchestrator resolves.
-    ("mempool/electrs:v3.3.0", &[]),
-    ("bitcoin/bitcoin:31.2", &[]),
-    (
-        "rbitcoin-space:dev",
-        &[
-            "rbitcoin-space:0.2.0",
-            "ghcr.io/nully0x/rbitcoin-space:0.2.0",
-        ],
-    ),
-];
+fn catalog() -> &'static VersionCatalog {
+    static CATALOG: OnceLock<VersionCatalog> = OnceLock::new();
+    CATALOG.get_or_init(VersionCatalog::embedded)
+}
+
+/// The catalog's default tag for one component. versions.toml is the single
+/// source of truth, so a version bump there updates every image below.
+fn catalog_version(component: &str) -> String {
+    catalog()
+        .default_version(component)
+        .expect("embedded version catalog has a default for every component")
+        .to_string()
+}
+
+/// Every image the local bootstrap ensures: (source, local retags). Names
+/// without a `/` are ours and live under the registry; names with a `/` are
+/// upstream (docker.io) and are pulled as-is. The retags map registry pulls
+/// onto the `:dev` tags the env templates reference.
+fn images() -> Vec<(String, Vec<String>)> {
+    let explorer = catalog_version("explorer");
+    let electrs = catalog_version("electrs");
+    let bitcoind = catalog_version("bitcoind");
+    vec![
+        ("signet-api:latest".to_string(), Vec::new()),
+        (
+            "signet-signer:latest".to_string(),
+            vec!["signet-signer:dev".to_string()],
+        ),
+        (
+            "signet-faucet:latest".to_string(),
+            vec!["signet-faucet:dev".to_string()],
+        ),
+        (format!("mempool/electrs:{electrs}"), Vec::new()),
+        (format!("bitcoin/bitcoin:{bitcoind}"), Vec::new()),
+        (
+            "rbitcoin-space:dev".to_string(),
+            vec![
+                format!("rbitcoin-space:{explorer}"),
+                format!("{}/rbitcoin-space:{explorer}", registry()),
+            ],
+        ),
+    ]
+}
 
 fn full_image(registry: &str, name: &str) -> String {
     if name.contains('/') {
@@ -551,7 +576,7 @@ fn wait_for_node(bin: &Path) -> anyhow::Result<()> {
 /// when present, otherwise the pulled reference itself. Retags are
 /// normalized the way kubelet does it — a repo without a registry lives on
 /// docker.io under `library` — or the exact-name lookup never matches.
-fn required_refs(name: &str, retags: &[&str]) -> Vec<String> {
+fn required_refs(name: &str, retags: &[String]) -> Vec<String> {
     let mut refs = if retags.is_empty() {
         if name.contains('/') {
             vec![format!("docker.io/{name}")]
@@ -606,6 +631,19 @@ fn run_capture(cmd: &mut Command) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// The upstream image a local `:dev` build falls back to when it is absent.
+/// rbitcoin.space is the only platform image that needs a local patch. The
+/// tag is the catalog's explorer version, so a bump moves both together.
+fn dev_fallback(name: &str) -> Option<String> {
+    match name {
+        "rbitcoin-space:dev" => Some(format!(
+            "ghcr.io/smolcars/rbitcoin-space:{}",
+            catalog_version("explorer")
+        )),
+        _ => None,
+    }
+}
+
 /// Ensure every image the env manifests reference exists in the node's
 /// containerd. Resolution order per image: already in the node, available
 /// on the host docker (transferred without touching the registry), then a
@@ -616,10 +654,11 @@ fn ensure_images() -> anyhow::Result<()> {
     let socket = "/run/k3s/containerd/containerd.sock";
     let mut listed = node_image_list(&node, socket);
 
-    let total = IMAGES.len();
+    let images = images();
+    let total = images.len();
     let mut failed: Vec<String> = Vec::new();
 
-    for (index, (name, retags)) in IMAGES.iter().enumerate() {
+    for (index, (name, retags)) in images.iter().enumerate() {
         let required = required_refs(name, retags);
         let satisfied = required.iter().all(|r| listed.contains(&format!("{r}\n")));
         let label = required.join(", ");
@@ -632,10 +671,10 @@ fn ensure_images() -> anyhow::Result<()> {
         // Prefer a local build: the source tag, the registry ref, then the
         // retag names (the `:dev` tag a local build usually carries).
         let host_candidates: Vec<String> = if name.contains('/') {
-            vec![name.to_string()]
+            vec![name.clone()]
         } else {
-            let mut candidates = vec![name.to_string(), image(name)];
-            candidates.extend(retags.iter().map(|t| t.to_string()));
+            let mut candidates = vec![name.clone(), image(name)];
+            candidates.extend(retags.iter().cloned());
             candidates
         };
         let host_ref = host_candidates
@@ -703,14 +742,39 @@ fn ensure_images() -> anyhow::Result<()> {
             }
         }
 
-        // A `:dev` source is a local build, never a registry reference.
+        // A `:dev` source is a local build, never a registry reference. If
+        // it is absent, the explorer falls back to its upstream release so
+        // bootstrap completes; build the local image for the patched
+        // (bitcoind mempool) behavior.
         if !done && name.ends_with(":dev") {
+            let Some(fallback) = dev_fallback(name) else {
+                println!(
+                    "[{}/{total}] {label} — local build is missing; build {name} and rerun",
+                    index + 1
+                );
+                failed.push(label.clone());
+                continue;
+            };
             println!(
-                "[{}/{total}] {label} — local build is missing; build {name} and rerun",
+                "[{}/{total}] {label} — local build missing; using {fallback}",
                 index + 1
             );
-            failed.push(label.clone());
-            continue;
+            match ctr_quiet(&node, &["pull", fallback.as_str()]) {
+                Ok(_) => {
+                    for r in &required {
+                        if !listed.contains(&format!("{r}\n")) {
+                            ctr_quiet(&node, &["tag", fallback.as_str(), r])?;
+                            listed.push_str(&format!("{r}\n"));
+                        }
+                    }
+                    done = true;
+                }
+                Err(e) => {
+                    println!("  fallback pull failed: {e}");
+                    failed.push(label.clone());
+                    continue;
+                }
+            }
         }
 
         // Remote pull into the node's containerd.
@@ -1015,39 +1079,57 @@ mod tests {
 
     #[test]
     fn image_list_covers_every_manifest_reference() {
+        let images = images();
         let mut names: Vec<&str> = Vec::new();
-        for (name, retags) in IMAGES {
+        for (name, retags) in &images {
             names.push(name);
-            names.extend(retags.iter().copied());
+            names.extend(retags.iter().map(String::as_str));
         }
         names.sort_unstable();
         names.dedup();
         for name in names {
             assert!(name.contains(':'), "{name} must pin a tag");
         }
-        for required in ["signet-signer:dev", "rbitcoin-space:0.2.0"] {
+        let explorer = catalog_version("explorer");
+        let electrs = catalog_version("electrs");
+        for required in [
+            "signet-signer:dev".to_string(),
+            format!("rbitcoin-space:{explorer}"),
+        ] {
             assert!(
-                IMAGES.iter().any(|(_, retags)| retags.contains(&required)),
+                images.iter().any(|(_, retags)| retags.contains(&required)),
                 "{required} missing"
             );
         }
-        for source in ["mempool/electrs:v3.3.0", "rbitcoin-space:dev"] {
+        for source in [
+            "rbitcoin-space:dev".to_string(),
+            format!("mempool/electrs:{electrs}"),
+        ] {
             assert!(
-                IMAGES.iter().any(|(name, _)| *name == source),
+                images.iter().any(|(name, _)| name == &source),
                 "{source} missing"
             );
         }
     }
 
     #[test]
-    fn dev_source_ref_is_required() {
-        let refs = required_refs(
-            "rbitcoin-space:dev",
-            &[
-                "rbitcoin-space:0.2.0",
-                "ghcr.io/nully0x/rbitcoin-space:0.2.0",
-            ],
+    fn dev_source_has_a_registry_fallback() {
+        let expected = format!(
+            "ghcr.io/smolcars/rbitcoin-space:{}",
+            catalog_version("explorer")
         );
+        assert_eq!(dev_fallback("rbitcoin-space:dev"), Some(expected));
+        assert_eq!(dev_fallback("signet-signer:latest"), None);
+    }
+
+    #[test]
+    fn dev_source_ref_is_required() {
+        let images = images();
+        let (_, retags) = images
+            .iter()
+            .find(|(name, _)| name == "rbitcoin-space:dev")
+            .unwrap();
+        let refs = required_refs("rbitcoin-space:dev", retags);
         assert!(
             refs.contains(&"docker.io/library/rbitcoin-space:dev".to_string()),
             "{refs:?}"

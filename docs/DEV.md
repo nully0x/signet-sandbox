@@ -56,7 +56,13 @@ just images-import rbitcoin-space:dev
 Local mode (`signet-cli local`, `just dev-api`) sets
 `SIGNET_IMAGE_FLAVOR=dev`, so the explorer resolves to `rbitcoin-space:dev`
 and nothing is pulled. CI publishes the catalog tag
-(`ghcr.io/nully0x/rbitcoin-space:0.2.0`), which `release` mode uses.
+(`ghcr.io/nully0x/rbitcoin-space:<explorer version>`), which `release` mode
+uses.
+
+If `rbitcoin-space:dev` is absent, the bootstrap falls back to the upstream
+image at the catalog's explorer version
+(`ghcr.io/smolcars/rbitcoin-space:<version>`) so the explorer opens. The
+bitcoind backend's live mempool tracker still needs the local patched build.
 
 ### Dashboard loop
 

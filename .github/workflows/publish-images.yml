@@ -27,27 +27,34 @@ jobs:
             dockerfile: deploy/docker/Dockerfile.signer
           - image: signet-faucet
             dockerfile: deploy/docker/Dockerfile.signet-faucet
-          # rbitcoin.space is built from its pinned release plus the
-          # chain-tip patch; bump both together.
+          # rbitcoin.space is built from the catalog's explorer version
+          # plus the chain-tip patch; the version comes from versions.toml.
           - image: rbitcoin-space
             dockerfile: deploy/docker/Dockerfile.rbitcoin-space
-            build_args: "RBITCOIN_SPACE_VERSION=v0.2.0"
-            version: "0.2.0"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve component versions
+        id: components
+        run: |
+          explorer=$(python3 -c 'import tomllib; print(next(k for k, v in tomllib.load(open("versions.toml", "rb"))["explorer"].items() if v.get("default")))')
+          echo "explorer=$explorer" >> "$GITHUB_OUTPUT"
 
       - name: Resolve image tag
         id: meta
         env:
-          FIXED_VERSION: ${{ matrix.version }}
+          IMAGE: ${{ matrix.image }}
+          EXPLORER_VERSION: ${{ steps.components.outputs.explorer }}
         run: |
-          if [ -n "$FIXED_VERSION" ]; then
-            echo "version=$FIXED_VERSION" >> "$GITHUB_OUTPUT"
+          if [ "$IMAGE" = "rbitcoin-space" ]; then
+            version=$EXPLORER_VERSION
+            echo "build_args=RBITCOIN_SPACE_VERSION=v$version" >> "$GITHUB_OUTPUT"
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            version=${GITHUB_REF_NAME#v}
           else
-            echo "version=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            version=sha-${GITHUB_SHA::7}
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Log in to ghcr.io
         uses: docker/login-action@v3
@@ -65,7 +72,7 @@ jobs:
           # Attestation manifests break containerd image imports on k3d.
           provenance: false
           sbom: false
-          build-args: ${{ matrix.build_args }}
+          build-args: ${{ steps.meta.outputs.build_args }}
           tags: |
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.image }}:${{ steps.meta.outputs.version }}
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.image }}:latest
