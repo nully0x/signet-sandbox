@@ -586,13 +586,12 @@ fn required_refs(name: &str, retags: &[String]) -> Vec<String> {
     } else {
         retags.iter().map(|t| fully_qualified(t)).collect()
     };
-    // A `:dev` source is the ref the dev orchestrator uses; make sure it
-    // exists under its own name, not only under the versioned retags.
-    if name.ends_with(":dev") {
-        let source = fully_qualified(name);
-        if !refs.contains(&source) {
-            refs.push(source);
-        }
+    // The manifests reference the bare source tag (for example
+    // `signet-api:latest`), so the node must hold it too, not only the
+    // registry ref or the retags.
+    let source = fully_qualified(name);
+    if !refs.contains(&source) {
+        refs.push(source);
     }
     refs
 }
@@ -1120,6 +1119,15 @@ mod tests {
         );
         assert_eq!(dev_fallback("rbitcoin-space:dev"), Some(expected));
         assert_eq!(dev_fallback("signet-signer:latest"), None);
+    }
+
+    #[test]
+    fn bare_source_ref_is_required() {
+        let refs = required_refs("signet-api:latest", &[]);
+        assert!(
+            refs.contains(&"docker.io/library/signet-api:latest".to_string()),
+            "{refs:?}"
+        );
     }
 
     #[test]
