@@ -86,7 +86,7 @@ snapshot and restore, a Helm chart, a CI action, and a hosted tier.
 
 ## Contributing
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md). The short version: `just
+See [`CONTRIBUTING.md`](docs/CONTRIBUTING.md). The short version: `just
 verify-all` is the bar, docs move with the change, commits are small and
 conventional.
 
